@@ -5,7 +5,7 @@ use authkit::AuthLayer;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use tower_http::catch_panic::CatchPanicLayer;
@@ -74,7 +74,7 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         request.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let path = path_for_log(request.uri()).to_owned();
     let started = Instant::now();
 
     let mut response = REQUEST_ID.scope(id, next.run(request)).await;
@@ -89,6 +89,10 @@ async fn request_context(mut request: Request, next: Next) -> Response {
 fn incoming_id(headers: &HeaderMap) -> Option<Uuid> {
     let value = headers.get(REQUEST_ID_HEADER)?.to_str().ok()?;
     Uuid::parse_str(value).ok()
+}
+
+fn path_for_log(uri: &Uri) -> &str {
+    uri.path()
 }
 
 // The query string is left out: it can hold personal data.
@@ -270,6 +274,12 @@ mod tests {
             assert_error(&reply, 500, message, "internal_server_error");
             assert!(!reply.body.to_string().contains("s3cret"));
         }
+    }
+
+    #[test]
+    fn access_log_path_does_not_include_the_query_string() {
+        let uri: Uri = "/reset-password?token=reset-token".parse().unwrap();
+        assert_eq!(path_for_log(&uri), "/reset-password");
     }
 
     fn from_origin(method: &str, origin: &str) -> axum::extract::Request {

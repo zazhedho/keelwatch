@@ -20,6 +20,7 @@ pub(crate) struct Reply {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Value,
+    pub(crate) raw_body: String,
 }
 
 pub(crate) fn options() -> HttpOptions {
@@ -67,10 +68,12 @@ pub(crate) async fn send(router: &Router, request: Request<Body>) -> Reply {
     let response = router.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let bytes = to_bytes(body, usize::MAX).await.unwrap();
+    let raw_body = String::from_utf8_lossy(&bytes).into_owned();
     Reply {
         status: parts.status,
         headers: parts.headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        body: serde_json::from_str(&raw_body).unwrap_or(Value::Null),
+        raw_body,
     }
 }
 
@@ -115,5 +118,44 @@ mod tests {
             send(&app, get("/api/machines")).await.status,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn password_reset_page_assets_are_public_and_protected_from_caching_and_referrers() {
+        use super::request;
+
+        const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        let app = router_as(services(), None);
+        for (path, content_type) in [
+            (
+                "/reset-password?token=%3Cscript%3E",
+                "text/html; charset=utf-8",
+            ),
+            ("/reset-password/page.css", "text/css; charset=utf-8"),
+            ("/reset-password/page.js", "text/javascript; charset=utf-8"),
+        ] {
+            let reply = send(&app, get(path)).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert_eq!(reply.headers["content-type"], content_type);
+            assert_eq!(reply.headers["cache-control"], "no-store");
+            assert_eq!(reply.headers["referrer-policy"], "no-referrer");
+            assert_eq!(reply.headers["x-content-type-options"], "nosniff");
+            assert_eq!(reply.headers["content-security-policy"], CSP);
+            assert!(!reply.raw_body.contains("%3Cscript%3E"));
+
+            let head = send(&app, request("HEAD", path, "")).await;
+            assert_eq!(head.status, StatusCode::OK);
+            assert_eq!(head.headers["content-type"], content_type);
+            assert_eq!(head.headers["cache-control"], "no-store");
+            assert_eq!(head.headers["referrer-policy"], "no-referrer");
+            assert_eq!(head.headers["x-content-type-options"], "nosniff");
+            assert_eq!(head.headers["content-security-policy"], CSP);
+
+            let api_path = path.split('?').next().unwrap();
+            assert_eq!(
+                send(&app, get(&format!("/api{api_path}"))).await.status,
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 }

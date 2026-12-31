@@ -979,7 +979,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn password_reset_email_is_received_through_mailpit(pool: PgPool) {
+    async fn password_reset_flow_uses_mailpit_and_consumes_the_token(pool: PgPool) {
         let running = start(config(&pool)).await;
         let (email, _) = create_admin(&running).await;
         let request = format!(r#"{{"email":"{email}"}}"#);
@@ -997,13 +997,43 @@ mod tests {
         assert_eq!(subject, "Atur password akun Keelwatch kamu");
         let token = message
             .lines()
-            .find_map(|line| line.strip_prefix("http://localhost:8090/reset-password?token="));
+            .find_map(|line| line.strip_prefix("http://localhost:8090/reset-password?token="))
+            .map(str::to_owned);
         assert!(
-            token.is_some_and(|token| !token.is_empty()),
+            token.as_ref().is_some_and(|token| !token.is_empty()),
             "password reset link token is missing"
         );
         assert!(message.contains("Tautan ini berlaku selama 15 menit."));
         assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
+        let token = token.unwrap();
+        let password = random_password();
+        let request = format!(r#"{{"token":"{token}","password":"{password}"}}"#);
+        assert_eq!(
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/reset",
+                &request
+            )
+            .await,
+            200
+        );
+        let _ = login(running.address, &email, &password).await;
+
+        let second_request = format!(
+            r#"{{"token":"{token}","password":"{}"}}"#,
+            random_password()
+        );
+        let rejected = send(
+            running.address,
+            "POST",
+            "/api/auth/password/reset",
+            &second_request,
+        )
+        .await;
+        assert_eq!(rejected.split(' ').nth(1), Some("400"));
+        let body: Value = serde_json::from_str(rejected.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["error"][0]["code"], "invalid_token");
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
     }

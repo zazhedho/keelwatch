@@ -11,6 +11,7 @@ mod health;
 mod machine;
 mod middleware;
 mod monitor;
+mod reset_page;
 mod response;
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub fn router(
         .route_layer(signed_in());
     let routes = Router::new()
         .nest("/api", kit.routes().merge(project_routes))
-        .merge(health::routes(readiness));
+        .merge(health::routes(readiness))
+        .merge(reset_page::routes());
     middleware::with_middleware(routes, kit.layer(), options)
 }

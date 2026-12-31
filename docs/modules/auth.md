@@ -37,7 +37,7 @@ project migrations, then grant them to roles through the role API as a superadmi
 
 ## Routes
 
-All routes use the `/api` prefix. Machine routes require a signed-in account.
+Authentication API routes use the `/api` prefix. Machine routes require a signed-in account.
 
 | Method and route | Access |
 |---|---|
@@ -66,3 +66,11 @@ All routes use the `/api` prefix. Machine routes require a signed-in account.
 | `DELETE /api/roles/{id}` | `roles:delete`. |
 | `PUT /api/roles/{id}/permissions` | `roles:update`; replaces all permissions. |
 | `GET /api/permissions` | `roles:view`. |
+
+The password reset page is served at the root and is public:
+
+| Method and route | Access |
+|---|---|
+| `GET`, `HEAD /reset-password` | Public; reset form. |
+| `GET`, `HEAD /reset-password/page.css` | Public; page stylesheet. |
+| `GET`, `HEAD /reset-password/page.js` | Public; page script. |
