@@ -5,7 +5,7 @@ use authkit::AuthLayer;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use tower_http::catch_panic::CatchPanicLayer;
@@ -74,7 +74,7 @@ async fn request_context(mut request: Request, next: Next) -> Response {
         request.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
     let method = request.method().clone();
-    let path = path_for_log(request.uri()).to_owned();
+    let path = request.uri().path().to_owned();
     let started = Instant::now();
 
     let mut response = REQUEST_ID.scope(id, next.run(request)).await;
@@ -89,10 +89,6 @@ async fn request_context(mut request: Request, next: Next) -> Response {
 fn incoming_id(headers: &HeaderMap) -> Option<Uuid> {
     let value = headers.get(REQUEST_ID_HEADER)?.to_str().ok()?;
     Uuid::parse_str(value).ok()
-}
-
-fn path_for_log(uri: &Uri) -> &str {
-    uri.path()
 }
 
 // The query string is left out: it can hold personal data.
@@ -276,10 +272,46 @@ mod tests {
         }
     }
 
-    #[test]
-    fn access_log_path_does_not_include_the_query_string() {
-        let uri: Uri = "/reset-password?token=reset-token".parse().unwrap();
-        assert_eq!(path_for_log(&uri), "/reset-password");
+    #[tokio::test]
+    async fn access_log_does_not_include_the_query_string() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for LogWriter {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer_output = Arc::clone(&output);
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(Arc::clone(&writer_output)))
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        let app = crate::testing::router_as(crate::testing::services(), None);
+        let token = "fake-reset-token-marker";
+        let reply =
+            crate::testing::send(&app, get(&format!("/reset-password?token={token}"))).await;
+        assert_eq!(reply.status, StatusCode::OK);
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(!logs.contains("fake-reset-token-marker"));
+        assert!(
+            logs.contains("/reset-password"),
+            "captured {} log bytes",
+            logs.len()
+        );
     }
 
     fn from_origin(method: &str, origin: &str) -> axum::extract::Request {

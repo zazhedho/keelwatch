@@ -74,3 +74,9 @@ The password reset page is served at the root and is public:
 | `GET`, `HEAD /reset-password` | Public; reset form. |
 | `GET`, `HEAD /reset-password/page.css` | Public; page stylesheet. |
 | `GET`, `HEAD /reset-password/page.js` | Public; page script. |
+
+The reset page removes the token from the address bar before adding its stylesheet and sends it only to the same-origin
+reset API. Authkit checks for 8–64 characters, a 72-byte UTF-8 maximum, an ASCII lowercase letter, an uppercase letter,
+a digit, and a symbol. It rejects case-folded matches for the name or name parts with at least 3 characters, email local
+parts before `@` with at least 3 characters, three ascending or descending ASCII letters or digits, and three identical
+consecutive digits. The new password must also differ from the current one.

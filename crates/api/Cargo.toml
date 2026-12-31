@@ -23,6 +23,7 @@ domain = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["macros"] }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 tower = { workspace = true, features = ["util"] }
 
 [lints]

@@ -125,25 +125,26 @@ mod tests {
         use super::request;
 
         const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        const ENCODED_TOKEN: &str = "privacy-marker%3Cprobe%3E";
+        const DECODED_TOKEN: &str = "privacy-marker<probe>";
         let app = router_as(services(), None);
         for (path, content_type) in [
-            (
-                "/reset-password?token=%3Cscript%3E",
-                "text/html; charset=utf-8",
-            ),
+            ("/reset-password", "text/html; charset=utf-8"),
             ("/reset-password/page.css", "text/css; charset=utf-8"),
             ("/reset-password/page.js", "text/javascript; charset=utf-8"),
         ] {
-            let reply = send(&app, get(path)).await;
+            let request_path = format!("{path}?token={ENCODED_TOKEN}");
+            let reply = send(&app, get(&request_path)).await;
             assert_eq!(reply.status, StatusCode::OK);
             assert_eq!(reply.headers["content-type"], content_type);
             assert_eq!(reply.headers["cache-control"], "no-store");
             assert_eq!(reply.headers["referrer-policy"], "no-referrer");
             assert_eq!(reply.headers["x-content-type-options"], "nosniff");
             assert_eq!(reply.headers["content-security-policy"], CSP);
-            assert!(!reply.raw_body.contains("%3Cscript%3E"));
+            assert!(!reply.raw_body.contains(ENCODED_TOKEN));
+            assert!(!reply.raw_body.contains(DECODED_TOKEN));
 
-            let head = send(&app, request("HEAD", path, "")).await;
+            let head = send(&app, request("HEAD", &request_path, "")).await;
             assert_eq!(head.status, StatusCode::OK);
             assert_eq!(head.headers["content-type"], content_type);
             assert_eq!(head.headers["cache-control"], "no-store");
@@ -157,5 +158,26 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
+    }
+
+    #[tokio::test]
+    async fn reset_page_scrubs_the_token_before_loading_styles() {
+        let app = router_as(services(), None);
+        let reply = send(&app, get("/reset-password")).await;
+        assert!(
+            reply
+                .raw_body
+                .contains("<script src=\"/reset-password/page.js\"></script>")
+        );
+        assert!(!reply.raw_body.contains("page.css"));
+        assert!(reply.raw_body.contains("id=\"state-message\" class=\"notice\" role=\"status\" aria-live=\"polite\" tabindex=\"-1\""));
+
+        let script = send(&app, get("/reset-password/page.js")).await;
+        let scrub = script.raw_body.find("window.history.replaceState").unwrap();
+        let stylesheet = script
+            .raw_body
+            .find("document.head.append(stylesheet)")
+            .unwrap();
+        assert!(scrub < stylesheet);
     }
 }
