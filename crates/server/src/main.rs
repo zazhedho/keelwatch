@@ -13,6 +13,7 @@ pub mod alerts;
 mod app;
 mod config;
 mod mail;
+pub mod worker;
 
 enum Command {
     Serve,

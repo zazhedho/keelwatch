@@ -13,7 +13,7 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use crate::error::ApiError;
-use crate::health::{HEALTHCHECK, READYZ};
+use crate::health::{HEALTHCHECK, READYZ, WORKERZ};
 use crate::response::REQUEST_ID;
 
 const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
@@ -105,7 +105,7 @@ fn log(id: Uuid, method: &Method, path: &str, status: StatusCode, elapsed: Durat
         request_event!(error);
     } else if status.is_client_error() {
         request_event!(warn);
-    } else if path == HEALTHCHECK || path == READYZ {
+    } else if path == HEALTHCHECK || path == READYZ || path == WORKERZ {
         request_event!(debug);
     } else {
         request_event!(info);

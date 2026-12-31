@@ -3,7 +3,7 @@
 Keelwatch is a Rust HTTP service foundation for monitoring users' services, built with axum, PostgreSQL through sqlx,
 and Redis. Its `machine` module is a working reference across layers.
 
-Project API routes require a signed-in account. `/healthcheck` and `/readyz` are public.
+Project API routes require a signed-in account. `/healthcheck`, `/readyz` and `/workerz` are public.
 
 ## Quick start
 
@@ -117,6 +117,11 @@ Registration is closed by default. Set `REGISTRATION_ENABLED=true` and `REGISTER
 `SMTP_TLS` accepts `starttls`, `tls` or `none` and defaults to `starttls`, and `SMTP_PORT` defaults to 587. For local
 development, Compose starts Mailpit as the SMTP server; its inbox is at `http://127.0.0.1:18026`.
 
+**Monitor worker.** `CHECK_CONCURRENCY` defaults to 200 checks per server instance and must be at least 1.
+`CONNECTIVITY_URLS` defaults to `https://www.gstatic.com/generate_204,https://cp.cloudflare.com/generate_204` and must
+contain exactly two comma-separated public HTTP or HTTPS URLs. Keelwatch checks them only after a monitor fails from a
+network error.
+
 **Client addresses.** Login and other rate limits count per client IP. `X-Forwarded-For` is only believed when the
 connection comes from an address in `TRUSTED_PROXIES` (IPs or CIDRs, separated by commas). List your reverse proxy there:
 without it, everyone behind the proxy shares one address and one limit. List only proxies you run, because a trusted
@@ -139,14 +144,15 @@ Lists add `total_data`, `total_pages`, `current_page`, `next_page`, `prev_page` 
 ## Startup and shutdown
 
 `server` loads the configuration, connects to PostgreSQL and Redis, migrates authkit and the project (unless
-`RUN_MIGRATION=false`), then listens. `server migrate` runs both migrations and does not connect to Redis, but the
-current configuration still requires `REDIS_URL` or `REDIS_HOST` and `JWT_SECRET` to be set.
+`RUN_MIGRATION=false`), starts the monitor worker, then listens. `server migrate` runs both migrations and does not
+connect to Redis, but the current configuration still requires `REDIS_URL` or `REDIS_HOST` and `JWT_SECRET` to be set.
 
 The SQLx Make targets apply authkit migrations before project migrations. If `DEV_DATABASE_URL` points to a database
 that does not exist, they create it; the default database is `keelwatch`.
 
-On SIGINT or SIGTERM, `/readyz` answers 503 for `HTTP_SHUTDOWN_DELAY_SECONDS` while requests are still served. Then the
-listener closes, running requests finish and the connections close. All of it must fit in
+On SIGINT or SIGTERM, `/readyz` answers 503 for `HTTP_SHUTDOWN_DELAY_SECONDS` while requests are still served. The
+worker stops claiming checks, then waits for active checks and any mail send. After the delay, the listener closes and
+running requests finish. All of it must fit in
 `HTTP_SHUTDOWN_TIMEOUT_SECONDS`; a request that needs longer is cut off.
 
 | Exit code | When |
@@ -154,7 +160,9 @@ listener closes, running requests finish and the connections close. All of it mu
 | 0 | clean shutdown, or `server migrate` finished |
 | 1 | invalid arguments or configuration, startup failure, or shutdown timed out |
 
-`/healthcheck` only says that the process answers. `/readyz` pings PostgreSQL and Redis within two seconds.
+`/healthcheck` only says that the process answers. `/readyz` pings PostgreSQL and Redis within two seconds. `/workerz`
+returns 200 after a successful worker claim in the last three minutes; otherwise it returns 503. It depends only on the
+worker heartbeat.
 
 ## Production
 

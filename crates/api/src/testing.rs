@@ -37,6 +37,10 @@ impl Readiness for Ready {
     async fn is_ready(&self) -> bool {
         true
     }
+
+    async fn worker_is_alive(&self) -> bool {
+        true
+    }
 }
 
 /// Every module on an empty fake. A module's tests replace their own field, so they never name another module.
@@ -106,6 +110,7 @@ mod tests {
         let app = router_as(services(), None);
         assert_eq!(send(&app, get("/healthcheck")).await.status, StatusCode::OK);
         assert_eq!(send(&app, get("/readyz")).await.status, StatusCode::OK);
+        assert_eq!(send(&app, get("/workerz")).await.status, StatusCode::OK);
         assert_eq!(
             send(&app, get("/api/machines")).await.status,
             StatusCode::UNAUTHORIZED

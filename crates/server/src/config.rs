@@ -40,6 +40,8 @@ pub struct Config {
     pub smtp: SmtpSettings,
     pub run_migration: bool,
     pub http: HttpOptions,
+    pub check_concurrency: usize,
+    pub connectivity_urls: [String; 2],
     pub shutdown_delay: Duration,
     pub shutdown_timeout: Duration,
 }
@@ -107,6 +109,8 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
                 max_body_bytes: self.at_least("HTTP_MAX_BODY_BYTES", 1_048_576, 1),
                 cors_allowed_origins: self.cors_origins(),
             },
+            check_concurrency: self.at_least("CHECK_CONCURRENCY", 200, 1),
+            connectivity_urls: self.connectivity_urls(),
             shutdown_delay,
             shutdown_timeout,
         }
@@ -284,6 +288,26 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
         })
     }
 
+    fn connectivity_urls(&mut self) -> [String; 2] {
+        const DEFAULT: [&str; 2] = [
+            "https://www.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
+        ];
+        let Some(value) = (self.lookup)("CONNECTIVITY_URLS") else {
+            return DEFAULT.map(str::to_owned);
+        };
+        let mut values = value.split(',').map(str::trim);
+        match (values.next(), values.next(), values.next()) {
+            (Some(first), Some(second), None) if !first.is_empty() && !second.is_empty() => {
+                [first.to_owned(), second.to_owned()]
+            }
+            _ => {
+                self.problem("CONNECTIVITY_URLS", "must contain exactly two URLs");
+                DEFAULT.map(str::to_owned)
+            }
+        }
+    }
+
     fn get(&self, name: &str) -> Option<String> {
         (self.lookup)(name)
             .map(|value| value.trim().to_owned())
@@ -458,6 +482,41 @@ mod tests {
         assert!(config.http.cors_allowed_origins.is_empty());
         assert_eq!(config.shutdown_delay, Duration::from_secs(5));
         assert_eq!(config.shutdown_timeout, Duration::from_secs(15));
+        assert_eq!(config.check_concurrency, 200);
+        assert_eq!(
+            config.connectivity_urls,
+            [
+                "https://www.gstatic.com/generate_204".to_owned(),
+                "https://cp.cloudflare.com/generate_204".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn worker_settings_are_parsed_and_validated() {
+        let config = with_url(&[
+            ("CHECK_CONCURRENCY", "32"),
+            (
+                "CONNECTIVITY_URLS",
+                "https://first.test/check, https://second.test/check",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(config.check_concurrency, 32);
+        assert_eq!(
+            config.connectivity_urls,
+            [
+                "https://first.test/check".to_owned(),
+                "https://second.test/check".to_owned(),
+            ]
+        );
+        assert!(problem(with_url(&[("CHECK_CONCURRENCY", "0")])).contains("CHECK_CONCURRENCY"));
+        for value in ["", "https://only.test", "https://first.test,", "a,b,c"] {
+            assert!(
+                problem(with_url(&[("CONNECTIVITY_URLS", value)])).contains("CONNECTIVITY_URLS"),
+                "{value}"
+            );
+        }
     }
 
     #[test]

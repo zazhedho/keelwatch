@@ -11,15 +11,18 @@ use domain::machine::MachineService;
 use domain::monitor::MonitorService;
 use infra::database::{self, PgPool};
 use infra::machine::PgMachineRepository;
-use infra::mail::{SmtpSender, SmtpSettings};
-use infra::monitor::{HttpProber, PgMonitorRepository};
+use infra::mail::SmtpSender;
+use infra::monitor::{
+    HttpConnectivity, HttpProber, PgAlertRepository, PgMonitorRepository, PgScheduleRepository,
+};
 use infra::redis::{self, ConnectionManager};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::mail::KeelwatchMailer;
+use crate::worker::{Heartbeat, WorkerParts};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -27,6 +30,7 @@ pub struct App {
     pool: PgPool,
     kit: Kit,
     services: Services,
+    worker: WorkerParts,
     http: HttpOptions,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
@@ -36,6 +40,7 @@ struct ServerReadiness {
     pool: PgPool,
     kit: Kit,
     draining: Arc<AtomicBool>,
+    heartbeat: Heartbeat,
 }
 
 #[async_trait]
@@ -51,6 +56,10 @@ impl Readiness for ServerReadiness {
         .await
         .unwrap_or(false)
     }
+
+    async fn worker_is_alive(&self) -> bool {
+        self.heartbeat.is_recent()
+    }
 }
 
 impl App {
@@ -61,15 +70,33 @@ impl App {
             authkit::migrate(&pool).await?;
             database::migrate(&pool).await?;
         }
+        let prober = Arc::new(
+            HttpProber::new()
+                .map_err(|_| anyhow::anyhow!("cannot configure monitor HTTP prober"))?,
+        );
+        let connectivity = Arc::new(
+            HttpConnectivity::new(config.connectivity_urls)
+                .map_err(|_| anyhow::anyhow!("CONNECTIVITY_URLS is invalid"))?,
+        );
         let services = Services {
             machine: machine_service(&pool),
-            monitor: monitor_service(&pool)?,
+            monitor: monitor_service(&pool, prober.clone()),
         };
-        let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
+        let mail = Arc::new(SmtpSender::new(config.smtp).context("cannot configure SMTP")?);
+        let kit = make_kit(config.auth, mail.clone(), &pool, redis)?;
+        let worker = WorkerParts {
+            schedule: Arc::new(PgScheduleRepository::new(pool.clone())),
+            alerts: Arc::new(PgAlertRepository::new(pool.clone())),
+            prober,
+            connectivity,
+            mail,
+            concurrency: config.check_concurrency,
+        };
         Ok(Self {
             pool,
             kit,
             services,
+            worker,
             http: config.http,
             shutdown_delay: config.shutdown_delay,
             shutdown_timeout: config.shutdown_timeout,
@@ -87,8 +114,12 @@ impl App {
             pool: self.pool.clone(),
             kit: self.kit.clone(),
             draining: draining.clone(),
+            heartbeat: Heartbeat::default(),
         };
+        let heartbeat = readiness.heartbeat.clone();
         let router = api::router(self.services, &self.kit, &self.http, Arc::new(readiness));
+        let (worker_stop, worker_receiver) = watch::channel(false);
+        let mut worker = tokio::spawn(crate::worker::run(self.worker, heartbeat, worker_receiver));
         let (stop, stopped) = oneshot::channel::<()>();
         let server = axum::serve(
             listener,
@@ -97,23 +128,32 @@ impl App {
         .with_graceful_shutdown(async {
             let _ = stopped.await;
         });
-        let server = tokio::spawn(server.into_future());
+        let mut server = tokio::spawn(server.into_future());
 
         shutdown.await;
         let deadline = Instant::now() + self.shutdown_timeout;
         tracing::info!("shutting down");
         draining.store(true, Ordering::Relaxed);
+        let _ = worker_stop.send(true);
 
-        tokio::time::timeout_at(deadline, async {
+        match tokio::time::timeout_at(deadline, async {
             tokio::time::sleep(self.shutdown_delay).await;
             drop(stop);
-            server.await??;
+            (&mut server).await??;
+            (&mut worker).await.context("background worker failed")?;
             self.kit.close().await;
             self.pool.close().await;
             anyhow::Ok(())
         })
         .await
-        .context("shutdown timed out")?
+        {
+            Ok(result) => result,
+            Err(_) => {
+                worker.abort();
+                let _ = worker.await;
+                Err(anyhow::anyhow!("shutdown timed out"))
+            }
+        }
     }
 }
 
@@ -123,31 +163,28 @@ fn machine_service(pool: &PgPool) -> Arc<MachineService> {
     ))))
 }
 
-fn monitor_service(pool: &PgPool) -> anyhow::Result<Arc<MonitorService>> {
-    let prober =
-        HttpProber::new().map_err(|_| anyhow::anyhow!("cannot configure monitor HTTP prober"))?;
-    Ok(Arc::new(MonitorService::new(
+fn monitor_service(pool: &PgPool, prober: Arc<HttpProber>) -> Arc<MonitorService> {
+    Arc::new(MonitorService::new(
         Arc::new(PgMonitorRepository::new(pool.clone())),
-        Arc::new(prober),
-    )))
+        prober,
+    ))
 }
 
 pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
     let pool = database::connect(&config.database).await?;
     let redis = redis::connect(&config.redis).await?;
-    let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
+    let mail = Arc::new(SmtpSender::new(config.smtp).context("cannot configure SMTP")?);
+    let kit = make_kit(config.auth, mail, &pool, redis)?;
     Ok((pool, kit))
 }
 
 fn make_kit(
     auth: AuthConfig,
-    smtp: SmtpSettings,
+    mail: Arc<SmtpSender>,
     pool: &PgPool,
     redis: ConnectionManager,
 ) -> anyhow::Result<Kit> {
-    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer(Arc::new(
-        SmtpSender::new(smtp).context("cannot configure SMTP")?,
-    )));
+    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer(mail));
     Kit::new(auth, pool.clone(), redis, Some(mailer)).context("cannot initialize authkit")
 }
 
@@ -164,7 +201,12 @@ mod tests {
     use std::net::SocketAddr;
 
     use api::HttpOptions;
+    use async_trait::async_trait;
+    use domain::monitor::{CheckResult, Connectivity, ErrorKind, Outcome, Prober};
+    use domain::shared::FieldError;
     use infra::database::{DatabaseConnection, DatabaseOptions};
+    use infra::mail::{SmtpSettings, SmtpTls};
+    use infra::monitor::{PgAlertRepository, PgScheduleRepository};
     use infra::redis::RedisConnection;
     use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -176,6 +218,50 @@ mod tests {
     use crate::config::Environment;
 
     const MACHINE: &str = r#"{"name":"Machine","note":""}"#;
+
+    struct CapacityProber;
+
+    #[async_trait]
+    impl Prober for CapacityProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            CheckResult {
+                outcome: Outcome::Down(ErrorKind::Timeout),
+                status_code: None,
+                latency_ms: None,
+            }
+        }
+    }
+
+    struct Online;
+
+    #[async_trait]
+    impl Connectivity for Online {
+        async fn is_online(&self) -> bool {
+            true
+        }
+    }
+
+    struct TestProber;
+
+    #[async_trait]
+    impl Prober for TestProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            CheckResult {
+                outcome: Outcome::Up,
+                status_code: Some(200),
+                latency_ms: Some(1),
+            }
+        }
+    }
 
     fn test_url(name: &str) -> String {
         std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by `make test`"))
@@ -218,6 +304,11 @@ mod tests {
                 max_body_bytes: 1024,
                 cors_allowed_origins: Vec::new(),
             },
+            check_concurrency: 200,
+            connectivity_urls: [
+                "https://www.gstatic.com/generate_204".to_owned(),
+                "https://cp.cloudflare.com/generate_204".to_owned(),
+            ],
             shutdown_delay: Duration::from_millis(300),
             shutdown_timeout: Duration::from_secs(5),
         }
@@ -231,7 +322,16 @@ mod tests {
     }
 
     async fn start(config: Config) -> Running {
-        let app = App::build(config).await.unwrap();
+        let mut app = App::build(config).await.unwrap();
+        app.worker.prober = Arc::new(TestProber);
+        start_app(app).await
+    }
+
+    async fn start_real(config: Config) -> Running {
+        start_app(App::build(config).await.unwrap()).await
+    }
+
+    async fn start_app(app: App) -> Running {
         let kit = app.kit.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -490,14 +590,17 @@ mod tests {
             .get_connection_manager_lazy(::redis::aio::ConnectionManagerConfig::new())
             .unwrap();
         let kit = Kit::new(config.auth.clone(), pool.clone(), redis.clone(), None).unwrap();
+        let heartbeat = Heartbeat::default();
+        heartbeat.beat();
         let readiness = ServerReadiness {
             pool: pool.clone(),
             kit: kit.clone(),
             draining: Arc::new(AtomicBool::new(false)),
+            heartbeat,
         };
         let services = Services {
             machine: machine_service(&pool),
-            monitor: monitor_service(&pool).unwrap(),
+            monitor: monitor_service(&pool, Arc::new(HttpProber::new().unwrap())),
         };
         let router = api::router(services, &kit, &config.http, Arc::new(readiness));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -505,6 +608,7 @@ mod tests {
         let server = tokio::spawn(axum::serve(listener, router).into_future());
 
         assert_eq!(status(address, "GET", "/readyz", "").await, 503);
+        assert_eq!(status(address, "GET", "/workerz", "").await, 200);
         server.abort();
         let _ = server.await;
         kit.close().await;
@@ -695,5 +799,212 @@ mod tests {
         assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_dead_service_sends_one_email(pool: PgPool) {
+        let running = start_real(config(&pool)).await;
+        let (email, password) = create_admin(&running).await;
+        let token = login(running.address, &email, &password).await;
+        let machine = create_machine(running.address, &token, "Test machine").await;
+        let machine_id = machine.rsplit('/').next().unwrap();
+        let owner_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let rejected = send_with_token(
+            running.address,
+            "POST",
+            "/api/monitors",
+            &format!(
+                r#"{{"machine_id":"{machine_id}","name":"Loopback","url":"http://127.0.0.1:1/"}}"#
+            ),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(rejected.split(' ').nth(1), Some("400"));
+
+        let monitor_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO monitors (id, owner_id, machine_id, name, url, next_check_at)
+             VALUES ($1, $2, $3, 'Loopback', 'http://127.0.0.1:1/', now() - interval '1 second')",
+        )
+        .bind(monitor_id)
+        .bind(owner_id)
+        .bind(machine_id.parse::<uuid::Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let failures: i32 =
+                    sqlx::query_scalar("SELECT consecutive_failures FROM monitors WHERE id = $1")
+                        .bind(monitor_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                if failures == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query("UPDATE monitors SET next_check_at = now() WHERE id = $1")
+            .bind(monitor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state: String = sqlx::query_scalar("SELECT state FROM monitors WHERE id = $1")
+                    .bind(monitor_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                if state == "down" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE alerts SET created_at = now() - interval '61 seconds', next_attempt_at = now()
+             WHERE owner_id = $1 AND sent_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let response = send_with_token(
+            running.address,
+            "GET",
+            &format!("/api/monitors/{monitor_id}"),
+            "",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(response.split(' ').nth(1), Some("200"), "{response}");
+        let response: Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(response["data"]["state"], "down");
+
+        let (subject, message) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert!(subject.starts_with("Mati: Loopback di Test machine"));
+        assert!(!message.contains("127.0.0.1:1"));
+        let client = infra::http::client_builder().unwrap().build().unwrap();
+        let summary: Value = client
+            .get(format!("{}/api/v1/search", test_url("TEST_MAILPIT_URL")))
+            .query(&[("query", format!("to:{email}"))])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(summary["messages"].as_array().unwrap().len(), 1);
+
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore]
+    async fn a_thousand_timeouts_fit_in_a_minute(pool: PgPool) {
+        authkit::migrate(&pool).await.unwrap();
+        database::migrate(&pool).await.unwrap();
+        let (account_pool, kit) = account_kit(config(&pool)).await.unwrap();
+        let email = format!("capacity-{}@example.test", uuid::Uuid::new_v4());
+        let password = random_password();
+        kit.create_superadmin("Capacity test", &email, &password)
+            .await
+            .unwrap();
+        let owner_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        kit.close().await;
+        account_pool.close().await;
+
+        let machine_id = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO machines (id, owner_id, name) VALUES ($1, $2, 'Capacity test')")
+            .bind(machine_id)
+            .bind(owner_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let monitor_ids = (0..1_000).map(|_| uuid::Uuid::now_v7()).collect::<Vec<_>>();
+        sqlx::query(
+            "INSERT INTO monitors (id, owner_id, machine_id, name, url)
+             SELECT id, $2, $3, id::text, 'https://capacity.example.test/'
+             FROM unnest($1::uuid[]) AS ids(id)",
+        )
+        .bind(&monitor_ids)
+        .bind(owner_id)
+        .bind(machine_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let database_url = test_url("DATABASE_URL");
+        let (server, _) = database_url.rsplit_once('/').unwrap();
+        let database_name = pool.connect_options().get_database().unwrap().to_owned();
+        let worker_pool = database::connect(&DatabaseOptions {
+            connection: DatabaseConnection::Url(format!("{server}/{database_name}")),
+            max_connections: 10,
+            acquire_timeout: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+        let mail = Arc::new(
+            SmtpSender::new(SmtpSettings {
+                host: "127.0.0.1".to_owned(),
+                port: 11026,
+                username: None,
+                password: None,
+                from: "Keelwatch <no-reply@example.test>".to_owned(),
+                tls: SmtpTls::None,
+            })
+            .unwrap(),
+        );
+        let parts = WorkerParts {
+            schedule: Arc::new(PgScheduleRepository::new(worker_pool.clone())),
+            alerts: Arc::new(PgAlertRepository::new(worker_pool.clone())),
+            prober: Arc::new(CapacityProber),
+            connectivity: Arc::new(Online),
+            mail,
+            concurrency: 200,
+        };
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(crate::worker::run(parts, Heartbeat::default(), receiver));
+        let started = std::time::Instant::now();
+        loop {
+            let checked: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM checks WHERE monitor_id = ANY($1)")
+                    .bind(&monitor_ids)
+                    .fetch_one(&worker_pool)
+                    .await
+                    .unwrap();
+            if checked == 1_000 {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "only {checked} checks completed"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let elapsed = started.elapsed();
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        worker_pool.close().await;
+        eprintln!("a_thousand_timeouts_fit_in_a_minute: {elapsed:?}");
     }
 }

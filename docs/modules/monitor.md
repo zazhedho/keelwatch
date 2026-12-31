@@ -55,7 +55,10 @@ in probe errors.
 
 Connectivity checks probe two public URLs concurrently with five-second deadlines. Any HTTP status from
 either URL means online. A mutex shares both positive and negative results for ten seconds, including
-concurrent callers. Relaxed address policies exist only in unit tests.
+concurrent callers. The worker asks for this result only after `dns`, `connect`, `tls`, or `timeout` failures.
+`CONNECTIVITY_URLS` selects exactly two public HTTP or HTTPS URLs; its defaults are
+`https://www.gstatic.com/generate_204` and `https://cp.cloudflare.com/generate_204`. Relaxed address policies
+exist only in unit tests.
 
 ## Scheduling and incidents
 
@@ -71,10 +74,11 @@ check time and latency. Unknown results keep the current state and failure strea
 
 Two consecutive failures put a monitor in the down state and open an incident dated to the first failure.
 One success recovers a down monitor and closes its incident. A check, its state update, and any incident
-and alert changes commit together. New alerts become eligible after 60 seconds. The repository can delete
-checks older than 30 days in bounded batches.
-
-The worker loop that drains the alert queue is handled in a later stage.
+and alert changes commit together. New alerts become eligible after 60 seconds. The repository deletes checks
+older than 30 days in batches of 10,000. Each server instance claims no more checks than its available slots.
+`CHECK_CONCURRENCY` sets that limit and defaults to 200, with a minimum of 1. Checks run every second; history
+pruning runs at startup and then hourly. `/workerz` returns 200 after a successful check claim in the last three
+minutes and 503 otherwise.
 
 ## Alert email delivery
 
@@ -84,9 +88,9 @@ transaction advisory lock so concurrent workers cannot split one owner's batch. 
 commits.
 
 Each claim increments attempts and schedules a retry after 2, 4, 8, 16, or 32 minutes, then every 60 minutes. Alerts
-older than 24 hours are marked failed, including alerts for deleted accounts. A successful send marks every alert in the
-batch sent. If a down alert and its recovery share a batch, the email has one recovery line while both queue rows are
-marked sent.
+older than 24 hours are marked failed, including alerts for deleted accounts. The mail loop expires old alerts and
+drains due owner batches every five seconds. A successful send marks every alert in the batch sent. If a down alert and
+its recovery share a batch, the email has one recovery line while both queue rows are marked sent.
 
 Messages are plain text in Indonesian. They include machine and monitor names, the failure reason, and WIB timestamps;
 recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
