@@ -28,9 +28,10 @@ sqlx = { workspace = true, features = [
 ] }
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+url.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]

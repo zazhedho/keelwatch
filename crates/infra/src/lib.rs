@@ -1,4 +1,5 @@
 pub mod database;
 pub mod http;
 pub mod machine;
+pub mod monitor;
 pub mod redis;
