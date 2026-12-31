@@ -403,10 +403,24 @@ mod tests {
 
     #[test]
     fn smtp_is_always_required() {
-        let problem = problem(with_url(&[
-            ("SMTP_HOST", ""),
+        let values = [
+            ("APP_NAME", "shop"),
+            URL,
+            ("JWT_SECRET", "authkit-test-secret-long-enough-000"),
+            ("REDIS_URL", "redis://cache/0"),
             ("REGISTRATION_ENABLED", "false"),
-        ]));
+            ("SMTP_FROM", "Authkit <no-reply@example.test>"),
+            ("PASSWORD_RESET_URL", "https://app.example.test/reset"),
+        ];
+        let result = Config::from_lookup(|name| {
+            values
+                .iter()
+                .rev()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+        .map_err(|error| error.to_string());
+        let problem = problem(result);
         assert!(problem.contains("SMTP_HOST is required"), "{problem}");
     }
 

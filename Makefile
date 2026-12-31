@@ -41,7 +41,7 @@ services-up:
 	docker compose --env-file /dev/null up -d --wait
 
 services-down:
-	docker compose down --volumes
+	docker compose --env-file /dev/null down --volumes
 
 ensure-database: services-up
 	@DATABASE_URL=$(DEV_DATABASE_URL) cargo sqlx database create --no-dotenv >/dev/null 2>&1 || \
