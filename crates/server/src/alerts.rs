@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use domain::monitor::{Alert, AlertKind, ErrorKind};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 pub fn alert_email(alerts: &[Alert]) -> (String, String) {
     let recovered = alerts
@@ -59,7 +59,13 @@ pub fn alert_email(alerts: &[Alert]) -> (String, String) {
 
 fn clean_name(name: &str) -> String {
     name.chars()
-        .filter(|character| !character.is_control())
+        .map(|character| {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect()
 }
 
@@ -78,7 +84,11 @@ fn cause(error: ErrorKind, status_code: Option<u16>) -> String {
 }
 
 fn downtime(started: OffsetDateTime, ended: OffsetDateTime) -> String {
-    let minutes = (ended - started).whole_minutes().max(0);
+    let seconds = (ended - started).whole_seconds().max(0);
+    if seconds < 60 {
+        return "kurang dari 1 menit".to_owned();
+    }
+    let minutes = seconds / 60;
     let hours = minutes / 60;
     let minutes = minutes % 60;
     match (hours, minutes) {
@@ -92,7 +102,7 @@ fn wib(utc: OffsetDateTime) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
     ];
-    let local = utc + Duration::hours(7);
+    let local = utc.to_offset(time::macros::offset!(+7));
     format!(
         "{} {} {} {:02}.{:02} WIB",
         local.day(),
@@ -109,7 +119,7 @@ mod tests {
     use time::macros::datetime;
     use uuid::Uuid;
 
-    use super::alert_email;
+    use super::{alert_email, wib};
 
     fn down(machine: &str, monitor: &str, error: ErrorKind) -> Alert {
         Alert {
@@ -171,6 +181,36 @@ mod tests {
         assert!(!body.contains('\0'));
         assert!(body.lines().all(|line| !line.starts_with("Bcc:")));
         assert_eq!(subject.lines().count(), 1);
+    }
+
+    #[test]
+    fn names_replace_controls_and_unicode_line_separators_with_spaces() {
+        let alert = down(
+            "VPS\u{2028}Utama\u{2029}Node\u{0007}A",
+            "Toko\u{0000}Prima",
+            ErrorKind::Timeout,
+        );
+        let (subject, body) = alert_email(&[alert]);
+        assert_eq!(subject, "Mati: Toko Prima di VPS Utama Node A");
+        assert!(body.contains("Mati: Toko Prima di VPS Utama Node A"));
+    }
+
+    #[test]
+    fn wib_uses_utc_plus_seven_across_offsets_and_years() {
+        assert_eq!(wib(datetime!(2026-12-31 17:30 UTC)), "1 Jan 2027 00.30 WIB");
+        assert_eq!(
+            wib(datetime!(2027-01-01 00:30 +03:00)),
+            "1 Jan 2027 04.30 WIB"
+        );
+    }
+
+    #[test]
+    fn short_outages_are_less_than_one_minute() {
+        let mut alert = recovered("VPS Utama", "Toko");
+        alert.started_at = datetime!(2026-12-31 7:05 UTC);
+        alert.ended_at = Some(datetime!(2026-12-31 7:05:30 UTC));
+        let (_, body) = alert_email(&[alert]);
+        assert!(body.contains("mati selama kurang dari 1 menit"));
     }
 
     #[test]

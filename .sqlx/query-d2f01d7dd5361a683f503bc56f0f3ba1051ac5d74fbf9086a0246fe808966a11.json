@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM pg_locks\n                     WHERE locktype = 'advisory' AND granted\n                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())\n                       AND classid = (($1::bigint >> 32) & 4294967295)::oid\n                       AND objid = ($1::bigint & 4294967295)::oid\n                       AND objsubid = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d2f01d7dd5361a683f503bc56f0f3ba1051ac5d74fbf9086a0246fe808966a11"
+}

@@ -34,8 +34,9 @@ impl AlertRepository for PgAlertRepository {
             "SELECT alert.owner_id FROM alerts AS alert
              JOIN users AS owner ON owner.id = alert.owner_id
              WHERE owner.deleted_at IS NULL AND alert.sent_at IS NULL AND alert.failed_at IS NULL
+               AND alert.created_at >= now() - interval '24 hours'
                AND alert.next_attempt_at <= now()
-             ORDER BY alert.created_at, alert.id LIMIT 1",
+             ORDER BY alert.created_at, alert.id LIMIT 1 FOR SHARE OF owner",
         )
         .fetch_optional(&mut *transaction)
         .await
@@ -56,6 +57,7 @@ impl AlertRepository for PgAlertRepository {
              JOIN machines AS machine ON machine.id = monitor.machine_id
              WHERE alert.owner_id = $1 AND owner.deleted_at IS NULL
                AND alert.sent_at IS NULL AND alert.failed_at IS NULL
+               AND alert.created_at >= now() - interval '24 hours'
                AND (alert.attempts = 0 OR alert.next_attempt_at <= now())
              ORDER BY alert.created_at, alert.id
              FOR UPDATE OF alert",
@@ -112,8 +114,16 @@ impl AlertRepository for PgAlertRepository {
             return Ok(());
         }
         sqlx::query!(
-            "UPDATE alerts SET sent_at = now()
-             WHERE id = ANY($1) AND sent_at IS NULL AND failed_at IS NULL",
+            "UPDATE alerts AS alert SET sent_at = now(), failed_at = NULL
+             WHERE alert.sent_at IS NULL AND (
+                 alert.id = ANY($1) OR (
+                     alert.kind = 'down' AND EXISTS (
+                         SELECT 1 FROM alerts AS recovered
+                         WHERE recovered.id = ANY($1) AND recovered.kind = 'recovered'
+                           AND recovered.incident_id = alert.incident_id
+                     )
+                 )
+             )",
             ids,
         )
         .execute(&self.pool)
@@ -278,6 +288,57 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn expired_alerts_are_excluded_from_owner_selection_and_batch_claims(pool: PgPool) {
+        let (repository, owner, monitor) = setup(&pool).await;
+        insert_alert(&pool, owner, monitor, 90_001, -1, 0, "down").await;
+
+        let second_owner = insert_user(&pool).await;
+        let machine = insert_machine(&pool, second_owner).await;
+        let monitors = PgMonitorRepository::new(pool.clone());
+        let second_monitor = insert_monitor(
+            &monitors,
+            second_owner,
+            machine,
+            "fresh monitor",
+            "https://fresh.example.test/",
+            None,
+        )
+        .await;
+        insert_alert(
+            &pool,
+            second_owner,
+            second_monitor.id,
+            90_000,
+            -1,
+            0,
+            "down",
+        )
+        .await;
+        let recent = insert_alert(
+            &pool,
+            second_owner,
+            second_monitor.id,
+            61,
+            -1,
+            0,
+            "recovered",
+        )
+        .await;
+
+        let batch = repository.claim().await.unwrap().unwrap();
+        assert_eq!(batch.alerts.len(), 1);
+        assert_eq!(batch.alerts[0].id, recent);
+        let batch_owner = sqlx::query_scalar!(
+            "SELECT owner_id FROM alerts WHERE id = $1",
+            batch.alerts[0].id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(batch_owner, second_owner);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn retries_wait_two_four_eight_minutes_and_cap_at_sixty(pool: PgPool) {
         let (repository, owner, monitor) = setup(&pool).await;
         let id = insert_alert(&pool, owner, monitor, 61, -1, 0, "down").await;
@@ -349,6 +410,93 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn mark_sent_clears_expiry_after_an_alert_was_claimed(pool: PgPool) {
+        let (repository, owner, monitor) = setup(&pool).await;
+        let id = insert_alert(&pool, owner, monitor, 61, -1, 0, "down").await;
+        let batch = repository.claim().await.unwrap().unwrap();
+        assert_eq!(batch.alerts[0].id, id);
+
+        sqlx::query!(
+            "UPDATE alerts SET created_at = now() - interval '25 hours' WHERE id = $1",
+            id,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(repository.expire().await.unwrap(), 1);
+
+        repository.mark_sent(&[id]).await.unwrap();
+        let row = sqlx::query!(
+            "SELECT sent_at IS NOT NULL AS \"sent!\", failed_at IS NULL AS \"not_failed!\"
+             FROM alerts WHERE id = $1",
+            id,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(row.sent);
+        assert!(row.not_failed);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn recovery_closes_only_its_retrying_down_alert(pool: PgPool) {
+        let (repository, owner, monitor) = setup(&pool).await;
+        let down = insert_alert(&pool, owner, monitor, 61, -1, 0, "down").await;
+        let first = repository.claim().await.unwrap().unwrap();
+        assert_eq!(first.alerts[0].id, down);
+        let incident = sqlx::query_scalar!("SELECT incident_id FROM alerts WHERE id = $1", down)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query!(
+            "UPDATE incidents SET ended_at = now() WHERE id = $1",
+            incident
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let other_down = insert_alert(&pool, owner, monitor, 61, 120, 1, "down").await;
+        let recovered = Uuid::now_v7();
+        sqlx::query!(
+            "INSERT INTO alerts (id, owner_id, incident_id, kind, created_at, next_attempt_at)
+             VALUES ($1, $2, $3, 'recovered', now() - interval '61 seconds', now() - interval '1 second')",
+            recovered,
+            owner,
+            incident,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let batch = repository.claim().await.unwrap().unwrap();
+        assert_eq!(batch.alerts.len(), 1);
+        assert_eq!(batch.alerts[0].id, recovered);
+        repository.mark_sent(&[recovered]).await.unwrap();
+        sqlx::query!(
+            "UPDATE alerts SET next_attempt_at = now() - interval '1 second' WHERE id = $1",
+            down,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(
+            repository.claim().await.unwrap().is_none(),
+            "recovered incident's down alert was claimed again"
+        );
+        let rows = sqlx::query!(
+            "SELECT id, sent_at IS NOT NULL AS \"sent!\" FROM alerts WHERE id = ANY($1)",
+            &[down, other_down][..],
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(rows.iter().find(|row| row.id == down).unwrap().sent);
+        assert!(!rows.iter().find(|row| row.id == other_down).unwrap().sent);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn mark_sent_removes_alerts_from_the_queue(pool: PgPool) {
         let (repository, owner, monitor) = setup(&pool).await;
         let down = insert_alert(&pool, owner, monitor, 61, -1, 0, "down").await;
@@ -413,7 +561,12 @@ mod tests {
             loop {
                 let locks = sqlx::query_scalar!(
                     "SELECT count(*) AS \"count!\" FROM pg_locks
-                     WHERE locktype = 'advisory' AND granted",
+                     WHERE locktype = 'advisory' AND granted
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND classid = (($1::bigint >> 32) & 4294967295)::oid
+                       AND objid = ($1::bigint & 4294967295)::oid
+                       AND objsubid = 1",
+                    super::CLAIM_LOCK,
                 )
                 .fetch_one(&pool)
                 .await
@@ -437,5 +590,43 @@ mod tests {
         assert_eq!(first.alerts.len(), 2);
         assert_eq!(first.alerts[0].id, id);
         assert_eq!(first.alerts[1].id, second_id);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn claim_waits_for_an_uncommitted_owner_deletion(pool: PgPool) {
+        let (repository, owner, monitor) = setup(&pool).await;
+        insert_alert(&pool, owner, monitor, 61, -1, 0, "down").await;
+        let mut deletion = pool.begin().await.unwrap();
+        sqlx::query!("UPDATE users SET deleted_at = now() WHERE id = $1", owner)
+            .execute(&mut *deletion)
+            .await
+            .unwrap();
+
+        let repository = Arc::new(repository);
+        let claim_repository = Arc::clone(&repository);
+        let claim = tokio::spawn(async move { claim_repository.claim().await });
+        tokio::time::timeout(StdDuration::from_secs(5), async {
+            loop {
+                let waiting = sqlx::query_scalar!(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_stat_activity
+                         WHERE datname = current_database() AND wait_event_type = 'Lock'
+                           AND query LIKE '%SELECT alert.owner_id FROM alerts AS alert%'
+                     ) AS \"waiting!\"",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(StdDuration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("claim did not wait for the owner deletion lock");
+
+        deletion.commit().await.unwrap();
+        assert!(claim.await.unwrap().unwrap().is_none());
     }
 }

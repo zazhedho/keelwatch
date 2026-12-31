@@ -326,9 +326,10 @@ mod tests {
         response.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    async fn mailpit_message(base_url: &str, email: &str) -> String {
+    async fn mailpit_message(base_url: &str, email: &str) -> (String, String) {
         let client = infra::http::client_builder().unwrap().build().unwrap();
         let mut message_id = None;
+        let mut subject = String::new();
         for _ in 0..100 {
             let response = client
                 .get(format!("{}/api/v1/search", base_url.trim_end_matches('/')))
@@ -347,26 +348,26 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             };
-            message_id = summary["messages"].as_array().and_then(|messages| {
-                messages
-                    .iter()
-                    .find(|message| {
-                        message["To"].as_array().is_some_and(|recipients| {
-                            recipients
-                                .iter()
-                                .any(|recipient| recipient["Address"].as_str() == Some(email))
-                        })
+            let found = summary["messages"].as_array().and_then(|messages| {
+                messages.iter().find(|message| {
+                    message["To"].as_array().is_some_and(|recipients| {
+                        recipients
+                            .iter()
+                            .any(|recipient| recipient["Address"].as_str() == Some(email))
                     })
-                    .and_then(|message| message["ID"].as_str())
-                    .map(str::to_owned)
+                })
             });
+            if let Some(message) = found {
+                message_id = message["ID"].as_str().map(str::to_owned);
+                subject = message["Subject"].as_str().unwrap_or_default().to_owned();
+            }
             if message_id.is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let Some(message_id) = message_id else {
-            return String::new();
+            return (subject, String::new());
         };
         let response = client
             .get(format!(
@@ -376,12 +377,12 @@ mod tests {
             .send()
             .await;
         let Ok(response) = response else {
-            return String::new();
+            return (subject, String::new());
         };
         let Ok(response) = response.error_for_status() else {
-            return String::new();
+            return (subject, String::new());
         };
-        response.text().await.unwrap_or_default()
+        (subject, response.text().await.unwrap_or_default())
     }
 
     #[sqlx::test(migrations = false)]
@@ -681,8 +682,16 @@ mod tests {
             .await,
             200
         );
-        let message = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
-        assert!(message.contains("http://localhost:8090/reset-password?token="));
+        let (subject, message) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert_eq!(subject, "Atur password akun Keelwatch kamu");
+        let token = message
+            .lines()
+            .find_map(|line| line.strip_prefix("http://localhost:8090/reset-password?token="));
+        assert!(
+            token.is_some_and(|token| !token.is_empty()),
+            "password reset link token is missing"
+        );
+        assert!(message.contains("Tautan ini berlaku selama 15 menit."));
         assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();

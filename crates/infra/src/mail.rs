@@ -2,8 +2,8 @@ use std::{net::IpAddr, time::Duration};
 
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
-    message::{Mailbox, Message},
-    transport::smtp::{Error as SmtpError, authentication::Credentials},
+    message::{Mailbox, Message, SinglePart},
+    transport::smtp::{Error as SmtpError, PoolConfig, authentication::Credentials},
 };
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ pub struct SmtpSettings {
 pub struct SmtpSender {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
+    send_timeout: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +59,13 @@ pub enum MailSendError {
 
 impl SmtpSender {
     pub fn new(settings: SmtpSettings) -> Result<Self, MailSetupError> {
+        Self::new_with_timeout(settings, Duration::from_secs(30))
+    }
+
+    fn new_with_timeout(
+        settings: SmtpSettings,
+        send_timeout: Duration,
+    ) -> Result<Self, MailSetupError> {
         let SmtpSettings {
             host,
             port,
@@ -99,9 +107,13 @@ impl SmtpSender {
             Some(credentials) => builder.credentials(credentials),
             None => builder,
         };
+        let builder = builder
+            // Canceled exchanges may be recycled as healthy, so keep no idle connections.
+            .pool_config(PoolConfig::new().max_size(0));
         Ok(Self {
             transport: builder.build(),
             from,
+            send_timeout,
         })
     }
 
@@ -117,9 +129,12 @@ impl SmtpSender {
             .from(self.from.clone())
             .to(to)
             .subject(subject)
-            .body(text)
+            .singlepart(SinglePart::plain(text))
             .map_err(|_| MailSendError::MessageBuild)?;
-        self.transport.send(message).await.map_err(smtp_error)?;
+        tokio::time::timeout(self.send_timeout, self.transport.send(message))
+            .await
+            .map_err(|_| MailSendError::Timeout)?
+            .map_err(smtp_error)?;
         Ok(())
     }
 }
@@ -151,7 +166,7 @@ fn smtp_error(error: SmtpError) -> MailSendError {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{self, BufRead, BufReader, Write},
+        io::{self, BufRead, BufReader, Read, Write},
         net::{SocketAddr, TcpListener},
         thread,
         time::Duration,
@@ -231,6 +246,41 @@ mod tests {
         Ok((address, handle))
     }
 
+    fn connection_timeout_server() -> io::Result<(SocketAddr, thread::JoinHandle<io::Result<bool>>)>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            stream.write_all(b"220 local test server\r\n")?;
+            let mut reader = BufReader::new(stream.try_clone()?);
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            stream.write_all(b"250 local test\r\n")?;
+            line.clear();
+            reader.read_line(&mut line)?;
+            line.clear();
+            reader.read_line(&mut line)?;
+            if line != "QUIT\r\n" {
+                return Ok(false);
+            }
+            stream.write_all(b"221 bye\r\n")?;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)? == 0 {
+                    break;
+                }
+            }
+
+            let (mut second, _) = listener.accept()?;
+            let mut byte = [0; 1];
+            let _ = second.read(&mut byte)?;
+            Ok(true)
+        });
+        Ok((address, handle))
+    }
+
     fn transcript(handle: thread::JoinHandle<io::Result<String>>) -> io::Result<String> {
         match handle.join() {
             Ok(result) => result,
@@ -250,13 +300,44 @@ mod tests {
             .send(
                 "person@example.test",
                 "Test subject",
-                "Test body".to_owned(),
+                "Halo, Zaïra — pulih!".to_owned(),
             )
             .await?;
         let message = transcript(server)?;
 
         assert!(message.contains("Test subject"));
-        assert!(message.contains("Test body"));
+        assert!(message.contains("Content-Type: text/plain; charset=utf-8"));
+        assert!(message.contains("Za=C3=AFra"));
+        assert!(message.contains("=E2=80=94"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_smtp_exchange_uses_a_new_connection_next_time()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (address, server) = connection_timeout_server()?;
+        let sender = SmtpSender::new_with_timeout(
+            settings(address.ip().to_string(), address.port(), SmtpTls::None),
+            Duration::from_millis(100),
+        )?;
+        let first = sender
+            .send("person@example.test", "First", "body".to_owned())
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let second = sender
+            .send("person@example.test", "Second", "body".to_owned())
+            .await;
+        let second_connection = match server.join() {
+            Ok(result) => result?,
+            Err(_) => return Err(io::Error::other("SMTP test server panicked").into()),
+        };
+
+        assert!(matches!(first, Err(super::MailSendError::Timeout)));
+        assert!(matches!(second, Err(super::MailSendError::Timeout)));
+        assert!(
+            second_connection,
+            "the next send reused an interrupted connection"
+        );
         Ok(())
     }
 

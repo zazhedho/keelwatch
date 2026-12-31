@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alerts AS alert SET sent_at = now(), failed_at = NULL\n             WHERE alert.sent_at IS NULL AND (\n                 alert.id = ANY($1) OR (\n                     alert.kind = 'down' AND EXISTS (\n                         SELECT 1 FROM alerts AS recovered\n                         WHERE recovered.id = ANY($1) AND recovered.kind = 'recovered'\n                           AND recovered.incident_id = alert.incident_id\n                     )\n                 )\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5267cff47d23587108d8b67f32b13da682e26de0ca598efb506412df2d840108"
+}
