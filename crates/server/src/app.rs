@@ -7,9 +7,9 @@ use anyhow::Context;
 use api::{HttpOptions, Readiness, Services};
 use async_trait::async_trait;
 use authkit::{Config as AuthConfig, Kit, Mailer, SmtpMailer, SmtpOptions};
-use domain::product::{ProductRepository, ProductService};
+use domain::machine::MachineService;
 use infra::database::{self, PgPool};
-use infra::product::{CachedProductRepository, PgProductRepository};
+use infra::machine::PgMachineRepository;
 use infra::redis::{self, ConnectionManager};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -58,7 +58,7 @@ impl App {
             database::migrate(&pool).await?;
         }
         let services = Services {
-            product: product_service(&pool, redis.clone(), &config),
+            machine: machine_service(&pool),
         };
         let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
         Ok(Self {
@@ -112,19 +112,10 @@ impl App {
     }
 }
 
-fn product_service(
-    pool: &PgPool,
-    redis: ConnectionManager,
-    config: &Config,
-) -> Arc<ProductService> {
-    let postgres = Arc::new(PgProductRepository::new(pool.clone()));
-    let repository: Arc<dyn ProductRepository> = Arc::new(CachedProductRepository::new(
-        postgres,
-        redis,
-        &config.app_name,
-        config.product_cache_ttl,
-    ));
-    Arc::new(ProductService::new(repository))
+fn machine_service(pool: &PgPool) -> Arc<MachineService> {
+    Arc::new(MachineService::new(Arc::new(PgMachineRepository::new(
+        pool.clone(),
+    ))))
 }
 
 pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
@@ -173,7 +164,7 @@ mod tests {
     use super::*;
     use crate::config::Environment;
 
-    const PRODUCT: &str = r#"{"sku":"A","name":"Kopi","price":1}"#;
+    const MACHINE: &str = r#"{"name":"Machine","note":""}"#;
 
     fn test_url(name: &str) -> String {
         std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by `make test`"))
@@ -211,7 +202,6 @@ mod tests {
                 tls: authkit::SmtpTls::None,
                 app_name: app_name.clone(),
             },
-            product_cache_ttl: Duration::from_secs(60),
             run_migration: true,
             http: HttpOptions {
                 request_timeout: Duration::from_secs(30),
@@ -302,6 +292,14 @@ mod tests {
         body["data"]["access_token"].as_str().unwrap().to_owned()
     }
 
+    async fn create_machine(address: SocketAddr, token: &str, name: &str) -> String {
+        let body = format!(r#"{{"name":"{name}","note":""}}"#);
+        let response = send_with_token(address, "POST", "/api/machines", &body, Some(token)).await;
+        assert_eq!(response.split(' ').nth(1), Some("201"), "{response}");
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        format!("/api/machines/{}", body["data"]["id"].as_str().unwrap())
+    }
+
     async fn status(address: SocketAddr, method: &str, path: &str, body: &str) -> u16 {
         let response = send(address, method, path, body).await;
         response.split(' ').nth(1).unwrap().parse().unwrap()
@@ -368,9 +366,9 @@ mod tests {
         let (email, password) = create_admin(&running).await;
         let token = login(address, &email, &password).await;
         let created =
-            send_with_token(address, "POST", "/api/products", PRODUCT, Some(&token)).await;
+            send_with_token(address, "POST", "/api/machines", MACHINE, Some(&token)).await;
         assert_eq!(created.split(' ').nth(1), Some("201"), "{created}");
-        let listed = send_with_token(address, "GET", "/api/products", "", Some(&token)).await;
+        let listed = send_with_token(address, "GET", "/api/machines", "", Some(&token)).await;
         assert_eq!(listed.split(' ').nth(1), Some("200"), "{listed}");
         assert_eq!(status(address, "GET", "/readyz", "").await, 200);
 
@@ -394,7 +392,7 @@ mod tests {
             .await
             .unwrap();
         let response =
-            send_with_token(running.address, "GET", "/api/products", "", Some(&token)).await;
+            send_with_token(running.address, "GET", "/api/machines", "", Some(&token)).await;
         assert_eq!(response.split(' ').nth(1), Some("401"), "{response}");
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
@@ -427,7 +425,7 @@ mod tests {
         let mut stuck = TcpStream::connect(running.address).await.unwrap();
         let authorization = format!("authorization: Bearer {token}\r\n");
         let request = format!(
-            "POST /api/products HTTP/1.1\r\nhost: test\r\n{authorization}\
+            "POST /api/machines HTTP/1.1\r\nhost: test\r\n{authorization}\
              content-type: application/json\r\ncontent-length: 10\r\n\r\n"
         );
         stuck.write_all(request.as_bytes()).await.unwrap();
@@ -441,8 +439,8 @@ mod tests {
         assert!(elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(2));
     }
 
-    async fn has_products_table(pool: &PgPool) -> bool {
-        sqlx::query("SELECT id FROM products")
+    async fn has_machines_table(pool: &PgPool) -> bool {
+        sqlx::query("SELECT id FROM machines")
             .execute(pool)
             .await
             .is_ok()
@@ -455,7 +453,7 @@ mod tests {
             ..config(&pool)
         };
         App::build(disabled).await.unwrap();
-        assert!(!has_products_table(&pool).await);
+        assert!(!has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
@@ -472,7 +470,7 @@ mod tests {
             draining: Arc::new(AtomicBool::new(false)),
         };
         let services = Services {
-            product: product_service(&pool, redis, &config),
+            machine: machine_service(&pool),
         };
         let router = api::router(services, &kit, &config.http, Arc::new(readiness));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -497,13 +495,13 @@ mod tests {
             ..config(&pool)
         };
         migrate_only(&config).await.unwrap();
-        assert!(has_products_table(&pool).await);
+        assert!(has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
     async fn account_setup_does_not_run_migrations(pool: PgPool) {
         let (account_pool, kit) = account_kit(config(&pool)).await.unwrap();
-        assert!(!has_products_table(&account_pool).await);
+        assert!(!has_machines_table(&account_pool).await);
         kit.close().await;
         account_pool.close().await;
     }
@@ -516,101 +514,55 @@ mod tests {
         };
         let error = App::build(config).await.err().unwrap();
         assert_eq!(error.to_string(), "cannot connect to Redis");
-        assert!(!has_products_table(&pool).await);
+        assert!(!has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
-    async fn products_are_cached(pool: PgPool) {
-        let running = start(Config {
-            redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
-            ..config(&pool)
-        })
-        .await;
-        let (email, password) = create_admin(&running).await;
-        let token = login(running.address, &email, &password).await;
-        let created = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&token),
-        )
-        .await;
-        let (_, rest) = created.split_once(r#""id":""#).unwrap();
-        let path = format!("/api/products/{}", &rest[..36]);
-        assert_eq!(
-            send_with_token(running.address, "GET", &path, "", Some(&token))
-                .await
-                .split(' ')
-                .nth(1),
-            Some("200")
-        );
-        // Removed behind the cache's back, so only Redis can still answer.
-        sqlx::query("DELETE FROM products")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            send_with_token(running.address, "GET", &path, "", Some(&token))
-                .await
-                .split(' ')
-                .nth(1),
-            Some("200")
-        );
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn a_registered_user_gets_product_access_after_promotion_without_logging_in_again(
-        pool: PgPool,
-    ) {
+    async fn users_cannot_reach_each_others_machines(pool: PgPool) {
         let mut config = config(&pool);
         config.auth.registration = authkit::Registration::Open;
         let running = start(config).await;
+        let (admin_email, admin_password) = create_admin(&running).await;
+        let admin_token = login(running.address, &admin_email, &admin_password).await;
+
         let email = format!("user-{}@example.test", uuid::Uuid::new_v4());
         let password = random_password();
         let registration =
             format!(r#"{{"name":"Test User","email":"{email}","password":"{password}"}}"#);
         let registered = send(running.address, "POST", "/api/auth/register", &registration).await;
         assert_eq!(registered.split(' ').nth(1), Some("201"), "{registered}");
-        let profile: Value =
-            serde_json::from_str(registered.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let user_id = profile["data"]["id"].as_str().unwrap();
         let user_token = login(running.address, &email, &password).await;
-        let denied = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&user_token),
-        )
-        .await;
-        assert_eq!(denied.split(' ').nth(1), Some("403"), "{denied}");
 
-        let (admin_email, admin_password) = create_admin(&running).await;
-        let admin_token = login(running.address, &admin_email, &admin_password).await;
-        let update = format!(
-            r#"{{"name":"Test User","role_id":"{}"}}"#,
-            authkit::role::ADMIN
+        let admin_machine = create_machine(running.address, &admin_token, "Admin machine").await;
+        let user_machine = create_machine(running.address, &user_token, "User machine").await;
+        let update = r#"{"name":"Changed machine","note":""}"#;
+        for (token, path) in [(&admin_token, &user_machine), (&user_token, &admin_machine)] {
+            for (method, body) in [("GET", ""), ("PUT", update), ("DELETE", "")] {
+                let response =
+                    send_with_token(running.address, method, path, body, Some(token)).await;
+                assert_eq!(response.split(' ').nth(1), Some("404"), "{method} {path}");
+            }
+        }
+        assert_eq!(
+            send_with_token(
+                running.address,
+                "GET",
+                &admin_machine,
+                "",
+                Some(&admin_token)
+            )
+            .await
+            .split(' ')
+            .nth(1),
+            Some("200")
         );
-        let promoted = send_with_token(
-            running.address,
-            "PUT",
-            &format!("/api/users/{user_id}"),
-            &update,
-            Some(&admin_token),
-        )
-        .await;
-        assert_eq!(promoted.split(' ').nth(1), Some("200"), "{promoted}");
-
-        let allowed = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&user_token),
-        )
-        .await;
-        assert_eq!(allowed.split(' ').nth(1), Some("201"), "{allowed}");
+        assert_eq!(
+            send_with_token(running.address, "GET", &user_machine, "", Some(&user_token))
+                .await
+                .split(' ')
+                .nth(1),
+            Some("200")
+        );
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
     }

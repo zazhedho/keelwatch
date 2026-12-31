@@ -37,7 +37,7 @@ project migrations, then grant them to roles through the role API as a superadmi
 
 ## Routes
 
-All routes use the `/api` prefix. Product permissions are listed in [product](product.md).
+All routes use the `/api` prefix. Machine routes require a signed-in account.
 
 | Method and route | Access |
 |---|---|

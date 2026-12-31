@@ -10,17 +10,30 @@ impl FieldError {
         Self::new(field, "required", format!("{field} is required"))
     }
 
-    pub(crate) fn too_long(field: &'static str, max: usize) -> Self {
+    pub fn too_long(field: &'static str, max: usize) -> Self {
         let message = format!("{field} must be at most {max} characters");
         Self::new(field, "too_long", message)
     }
 
-    pub(crate) fn invalid_format(field: &'static str, rule: &str) -> Self {
+    pub fn invalid_format(field: &'static str, rule: &str) -> Self {
         Self::new(field, "invalid_format", format!("{field} {rule}"))
     }
 
-    pub(crate) fn out_of_range(field: &'static str, rule: &str) -> Self {
+    pub fn out_of_range(field: &'static str, rule: &str) -> Self {
         Self::new(field, "out_of_range", format!("{field} {rule}"))
+    }
+
+    pub fn check_text(field: &'static str, text: &str, max: usize) -> Option<Self> {
+        if text.chars().count() > max {
+            Some(Self::too_long(field, max))
+        } else if text.contains('\0') {
+            Some(Self::invalid_format(
+                field,
+                "must not contain NUL characters",
+            ))
+        } else {
+            None
+        }
     }
 
     fn new(field: &'static str, code: &'static str, message: String) -> Self {

@@ -6,7 +6,7 @@ use authkit::{Kit, Scope};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
-use domain::product::{ProductService, fake::FakeProductRepository};
+use domain::machine::{MachineService, fake::FakeMachineRepository};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -38,21 +38,12 @@ impl Readiness for Ready {
 /// Every module on an empty fake. A module's tests replace their own field, so they never name another module.
 pub(crate) fn services() -> Services {
     Services {
-        product: Arc::new(ProductService::new(Arc::new(FakeProductRepository::new()))),
+        machine: Arc::new(MachineService::new(Arc::new(FakeMachineRepository::new()))),
     }
 }
 
 pub(crate) fn router(services: Services) -> Router {
-    router_as(
-        services,
-        Some(Scope::for_test(&[
-            ("products", "list"),
-            ("products", "view"),
-            ("products", "create"),
-            ("products", "update"),
-            ("products", "delete"),
-        ])),
-    )
+    router_as(services, Some(Scope::for_test(&[])))
 }
 
 pub(crate) fn router_as(services: Services, scope: Option<Scope>) -> Router {
@@ -108,7 +99,7 @@ mod tests {
         assert_eq!(send(&app, get("/healthcheck")).await.status, StatusCode::OK);
         assert_eq!(send(&app, get("/readyz")).await.status, StatusCode::OK);
         assert_eq!(
-            send(&app, get("/api/products")).await.status,
+            send(&app, get("/api/machines")).await.status,
             StatusCode::UNAUTHORIZED
         );
     }

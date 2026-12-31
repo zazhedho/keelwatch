@@ -37,7 +37,6 @@ pub struct Config {
     pub redis: RedisConnection,
     pub auth: AuthConfig,
     pub smtp: SmtpOptions,
-    pub product_cache_ttl: Duration,
     pub run_migration: bool,
     pub http: HttpOptions,
     pub shutdown_delay: Duration,
@@ -101,7 +100,6 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
             redis,
             auth,
             smtp,
-            product_cache_ttl: self.seconds("PRODUCT_CACHE_TTL_SECONDS", 60, 1),
             run_migration: self.parse("RUN_MIGRATION", true, "must be true or false"),
             http: HttpOptions {
                 request_timeout: self.seconds("HTTP_REQUEST_TIMEOUT_SECONDS", 30, 1),
@@ -448,7 +446,6 @@ mod tests {
         assert_eq!(config.auth.registration, Registration::Closed);
         assert_eq!(config.smtp.port, 587);
         assert!(matches!(config.smtp.tls, SmtpTls::StartTls));
-        assert_eq!(config.product_cache_ttl, Duration::from_secs(60));
         assert!(config.run_migration);
         assert_eq!(config.http.request_timeout, Duration::from_secs(30));
         assert_eq!(config.http.max_body_bytes, 1_048_576);
@@ -697,7 +694,6 @@ mod tests {
             ("LOG_LEVEL", "sqlx=warn, info"),
             ("DB_ACQUIRE_TIMEOUT_SECONDS", "0"),
             ("RUN_MIGRATION", "yes"),
-            ("PRODUCT_CACHE_TTL_SECONDS", "0"),
             ("HTTP_REQUEST_TIMEOUT_SECONDS", "-1"),
             ("HTTP_MAX_BODY_BYTES", "1MB"),
             ("CORS_ALLOWED_ORIGINS", "*"),

@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use authkit::{Kit, signed_in};
 use axum::Router;
-use domain::product::ProductService;
+use domain::machine::MachineService;
 
 mod error;
 mod extract;
 mod health;
+mod machine;
 mod middleware;
-mod product;
 mod response;
 
 #[cfg(test)]
@@ -20,7 +20,7 @@ pub use middleware::HttpOptions;
 
 /// One field per module.
 pub struct Services {
-    pub product: Arc<ProductService>,
+    pub machine: Arc<MachineService>,
 }
 
 pub fn router(
@@ -30,7 +30,7 @@ pub fn router(
     readiness: Arc<dyn Readiness>,
 ) -> Router {
     let project_routes = Router::new()
-        .nest("/products", product::routes(services.product))
+        .nest("/machines", machine::routes(services.machine))
         .route_layer(signed_in());
     let routes = Router::new()
         .nest("/api", kit.routes().merge(project_routes))

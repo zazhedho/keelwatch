@@ -1,7 +1,7 @@
 # Keelwatch
 
 Keelwatch is a Rust HTTP service foundation for monitoring users' services, built with axum, PostgreSQL through sqlx,
-and Redis. Its `product` module is a working reference across layers.
+and Redis. Its `machine` module is a working reference across layers.
 
 Project API routes require a signed-in account. `/healthcheck` and `/readyz` are public.
 
@@ -18,7 +18,7 @@ make create-superadmin EMAIL=admin@example.test NAME='Keelwatch Admin' # type th
 make run                # leave the server running; use a second terminal below
 ```
 
-In a second terminal, sign in as the first superadmin and create a product. The password prompt stays hidden:
+In a second terminal, sign in as the first superadmin and create a machine. The password prompt stays hidden:
 
 ```bash
 curl -sS localhost:8090/healthcheck
@@ -31,15 +31,15 @@ ACCESS_TOKEN=$(printf '%s' "$ADMIN_PASSWORD" |
   curl -sS localhost:8090/api/auth/login -H 'content-type: application/json' --data-binary @- |
   jq -r '.data.access_token')
 unset ADMIN_PASSWORD
-curl -sS localhost:8090/api/products -H 'content-type: application/json' \
+curl -sS localhost:8090/api/machines -H 'content-type: application/json' \
   -H "authorization: Bearer $ACCESS_TOKEN" \
-  -d '{"sku":"kp-01","name":"Kopi Arabika","price":15000}'
+  -d '{"name":"Primary server","note":"Production API"}'
 ```
 
 `make create-superadmin` creates the first superadmin account; the superadmin role bypasses permission checks. The
-`admin` role starts with the service's product, user, and role permissions. Create additional roles through the API.
+`admin` role starts with the service's user and role permissions. Create additional roles through the API.
 Permission definitions come only from project migrations; there is no permission-creation API. See
-[authentication and access](docs/modules/auth.md) and the [product module](docs/modules/product.md).
+[authentication and access](docs/modules/auth.md) and the [machine module](docs/modules/machine.md).
 
 `make test` starts PostgreSQL, Redis and Mailpit. It sets `TEST_REDIS_URL` and `TEST_MAILPIT_URL` to the local Compose
 services; the OTP integration test reads only its unique message from Mailpit.
@@ -106,7 +106,7 @@ At startup every problem is reported at once, by variable name and without its v
 When `DATABASE_URL` is set, the others are not read at all. The pool settings `DB_MAX_CONNECTIONS` and
 `DB_ACQUIRE_TIMEOUT_SECONDS` apply in both cases.
 
-**Redis.** Version 6.2 or newer is required for sessions, rate limits, permission checks and the [product cache](docs/modules/product.md#cache). Set either
+**Redis.** Version 6.2 or newer is required for sessions, rate limits and permission checks. Set either
 `REDIS_URL` or `REDIS_HOST`; when `REDIS_URL` is set, the other `REDIS_*` values are not read. Redis must be reachable at
 startup. If it later becomes unavailable, `/readyz` and protected routes return 503; authentication cannot proceed until
 Redis is back.
@@ -179,7 +179,5 @@ docker run --env-file .env my-service migrate
 
 1. Copy the files without `.git`, then run `git init`.
 2. Set `APP_NAME` in `.env.example`, the project name in `compose.yaml` and the title of this file.
-3. Add your first module with [the guide](docs/adding-a-module.md), using `product` as the reference.
-4. Remove `product` once your own module works: its folders, its lines in the shared files, its migration, its docs,
-   and `PRODUCT_CACHE_TTL_SECONDS`. Point the tests in `crates/server/src/app.rs` at your module,
-   then run `make sqlx-prepare` against a fresh local database.
+3. Add your next module with [the guide](docs/adding-a-module.md), using `machine` as the reference.
+4. Run `make sqlx-prepare` against a fresh local database after changing its queries or migrations.

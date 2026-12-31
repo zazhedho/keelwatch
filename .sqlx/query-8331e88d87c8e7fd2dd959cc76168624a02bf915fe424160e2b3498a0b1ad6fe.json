@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT count(*) AS \"count!\"\n             FROM products\n             WHERE $1::text IS NULL OR sku ILIKE $1 OR name ILIKE $1",
+  "query": "SELECT count(*) AS \"count!\" FROM machines WHERE owner_id = $1",
   "describe": {
     "columns": [
       {
@@ -12,12 +12,12 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "7746e42abf79e344af601c122d49cba81ccda76382ebc7b0e964d919c775aa54"
+  "hash": "8331e88d87c8e7fd2dd959cc76168624a02bf915fe424160e2b3498a0b1ad6fe"
 }
