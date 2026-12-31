@@ -74,4 +74,21 @@ One success recovers a down monitor and closes its incident. A check, its state 
 and alert changes commit together. New alerts become eligible after 60 seconds. The repository can delete
 checks older than 30 days in bounded batches.
 
-The worker loop and alert delivery are handled in later stages.
+The worker loop that drains the alert queue is handled in a later stage.
+
+## Alert email delivery
+
+Alerts are queued with the incident transaction. The oldest waiting alert becomes eligible after 60 seconds. A claim
+selects one active owner and groups that owner's eligible alerts with their never-tried alerts. Claims use a PostgreSQL
+transaction advisory lock so concurrent workers cannot split one owner's batch. SMTP sending happens after the claim
+commits.
+
+Each claim increments attempts and schedules a retry after 2, 4, 8, 16, or 32 minutes, then every 60 minutes. Alerts
+older than 24 hours are marked failed, including alerts for deleted accounts. A successful send marks every alert in the
+batch sent. If a down alert and its recovery share a batch, the email has one recovery line while both queue rows are
+marked sent.
+
+Messages are plain text in Indonesian. They include machine and monitor names, the failure reason, and WIB timestamps;
+recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
+SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS`, and paired `SMTP_USERNAME`/`SMTP_PASSWORD` settings.
+SMTP requests time out after 10 seconds.

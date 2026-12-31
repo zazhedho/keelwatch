@@ -1,0 +1,136 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT alert.id, alert.incident_id, alert.kind, machine.name AS machine,\n                    monitor.name AS monitor, incident.error_kind, incident.status_code,\n                    incident.started_at, incident.ended_at, owner.email\n             FROM alerts AS alert\n             JOIN users AS owner ON owner.id = alert.owner_id\n             JOIN incidents AS incident ON incident.id = alert.incident_id\n             JOIN monitors AS monitor ON monitor.id = incident.monitor_id\n             JOIN machines AS machine ON machine.id = monitor.machine_id\n             WHERE alert.owner_id = $1 AND owner.deleted_at IS NULL\n               AND alert.sent_at IS NULL AND alert.failed_at IS NULL\n               AND (alert.attempts = 0 OR alert.next_attempt_at <= now())\n             ORDER BY alert.created_at, alert.id\n             FOR UPDATE OF alert",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alerts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "incident_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "alerts",
+            "name": "incident_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alerts",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "machine",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "machines",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "monitor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "error_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "error_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "status_code",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "status_code"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "ended_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "c0fa2a5a98129537aa73a10e31c124fad165ac0998b49aaa0ff5e7b804a7296d"
+}

@@ -11,7 +11,7 @@ README for token rules, payloads, error envelopes and guard behavior.
 |---|---|
 | `APP_NAME` | Required. Names the service in emails and separates its tokens and Redis keys from other services. |
 | `JWT_SECRET` | Required signing secret; at least 32 characters. |
-| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Enable or disable registration and require email OTP. Registration defaults to `false`; OTP defaults to `true`. |
+| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Registration defaults to `false`; OTP defaults to `true` but email OTP is disabled. Set registration to `true` and OTP to `false` to open registration. Setting both to `true` is a startup error. |
 | `PASSWORD_RESET_URL` | Required frontend URL used in reset messages. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Required SMTP settings. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
 | `TRUSTED_PROXIES` | Comma-separated proxy IPs or CIDRs used for client IP rate limits. |

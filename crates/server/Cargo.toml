@@ -16,6 +16,7 @@ dotenvy.workspace = true
 infra.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
+time = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = [
     "macros",
     "net",

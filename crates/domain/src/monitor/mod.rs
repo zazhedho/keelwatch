@@ -1,3 +1,4 @@
+mod alert;
 mod entity;
 mod error;
 mod prober;
@@ -8,6 +9,7 @@ mod state;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
 
+pub use alert::{Alert, AlertBatch, AlertKind, AlertRepository};
 pub use entity::{
     Check, CheckResult, ErrorKind, Incident, Monitor, MonitorInput, MonitorQuery,
     MonitorUpdateInput, Outcome, State, Uptime, ValidMonitor, ValidMonitorUpdate,

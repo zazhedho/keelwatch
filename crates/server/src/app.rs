@@ -6,11 +6,12 @@ use std::time::Duration;
 use anyhow::Context;
 use api::{HttpOptions, Readiness, Services};
 use async_trait::async_trait;
-use authkit::{Config as AuthConfig, Kit, Mailer, SmtpMailer, SmtpOptions};
+use authkit::{Config as AuthConfig, Kit, Mailer};
 use domain::machine::MachineService;
 use domain::monitor::MonitorService;
 use infra::database::{self, PgPool};
 use infra::machine::PgMachineRepository;
+use infra::mail::{SmtpSender, SmtpSettings};
 use infra::monitor::{HttpProber, PgMonitorRepository};
 use infra::redis::{self, ConnectionManager};
 use tokio::net::TcpListener;
@@ -18,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::config::Config;
+use crate::mail::KeelwatchMailer;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -139,17 +141,14 @@ pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
 
 fn make_kit(
     auth: AuthConfig,
-    smtp: SmtpOptions,
+    smtp: SmtpSettings,
     pool: &PgPool,
     redis: ConnectionManager,
 ) -> anyhow::Result<Kit> {
-    Kit::new(auth, pool.clone(), redis, Some(mailer(smtp)?)).context("cannot initialize authkit")
-}
-
-fn mailer(smtp: SmtpOptions) -> anyhow::Result<Arc<dyn Mailer>> {
-    SmtpMailer::new(smtp)
-        .map(|mailer| Arc::new(mailer) as Arc<dyn Mailer>)
-        .context("cannot configure SMTP")
+    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer(Arc::new(
+        SmtpSender::new(smtp).context("cannot configure SMTP")?,
+    )));
+    Kit::new(auth, pool.clone(), redis, Some(mailer)).context("cannot initialize authkit")
 }
 
 pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
@@ -205,14 +204,13 @@ mod tests {
             },
             redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
             auth,
-            smtp: SmtpOptions {
+            smtp: SmtpSettings {
                 host: "127.0.0.1".to_owned(),
                 port: 11026,
                 username: None,
                 password: None,
                 from: "Keelwatch <no-reply@example.test>".to_owned(),
-                tls: authkit::SmtpTls::None,
-                app_name: app_name.clone(),
+                tls: infra::mail::SmtpTls::None,
             },
             run_migration: true,
             http: HttpOptions {
@@ -328,21 +326,27 @@ mod tests {
         response.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    async fn mailpit_otp(base_url: &str, email: &str) -> String {
+    async fn mailpit_message(base_url: &str, email: &str) -> String {
         let client = infra::http::client_builder().unwrap().build().unwrap();
         let mut message_id = None;
         for _ in 0..100 {
-            let summary = client
+            let response = client
                 .get(format!("{}/api/v1/search", base_url.trim_end_matches('/')))
                 .query(&[("query", format!("to:{email}"))])
                 .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
+                .await;
+            let Ok(response) = response else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let Ok(response) = response.error_for_status() else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let Ok(summary) = response.json::<Value>().await else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
             message_id = summary["messages"].as_array().and_then(|messages| {
                 messages
                     .iter()
@@ -361,25 +365,23 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let message_id = message_id.expect("Mailpit did not receive the registration message");
-        let text = client
+        let Some(message_id) = message_id else {
+            return String::new();
+        };
+        let response = client
             .get(format!(
                 "{}/view/{message_id}.txt",
                 base_url.trim_end_matches('/')
             ))
             .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        text.split_once("Your verification code is ")
-            .and_then(|(_, message)| message.get(..6))
-            .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
-            .expect("Mailpit message did not contain the six-digit OTP")
-            .to_owned()
+            .await;
+        let Ok(response) = response else {
+            return String::new();
+        };
+        let Ok(response) = response.error_for_status() else {
+            return String::new();
+        };
+        response.text().await.unwrap_or_default()
     }
 
     #[sqlx::test(migrations = false)]
@@ -665,35 +667,23 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn registration_otp_is_received_through_mailpit(pool: PgPool) {
-        let mut config = config(&pool);
-        config.auth.registration = authkit::Registration::OpenWithOtp;
-        config.auth.password_reset_url = Some("http://localhost:8090/reset-password".to_owned());
-        config.smtp = SmtpOptions {
-            host: "127.0.0.1".to_owned(),
-            port: 11026,
-            username: None,
-            password: None,
-            from: "Keelwatch <no-reply@example.test>".to_owned(),
-            tls: authkit::SmtpTls::None,
-            app_name: config.app_name.clone(),
-        };
-        let running = start(config).await;
-        let email = format!("otp-{}@example.test", uuid::Uuid::new_v4());
+    async fn password_reset_email_is_received_through_mailpit(pool: PgPool) {
+        let running = start(config(&pool)).await;
+        let (email, _) = create_admin(&running).await;
         let request = format!(r#"{{"email":"{email}"}}"#);
         assert_eq!(
-            status(running.address, "POST", "/api/auth/register/otp", &request).await,
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/forgot",
+                &request
+            )
+            .await,
             200
         );
-        let otp = mailpit_otp(&test_url("TEST_MAILPIT_URL"), &email).await;
-        let password = random_password();
-        let registration = format!(
-            r#"{{"name":"OTP User","email":"{email}","password":"{password}","otp":"{otp}"}}"#
-        );
-        let registered = send(running.address, "POST", "/api/auth/register", &registration).await;
-        assert_eq!(registered.split(' ').nth(1), Some("201"), "{registered}");
-        let token = login(running.address, &email, &password).await;
-        assert!(!token.is_empty());
+        let message = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert!(message.contains("http://localhost:8090/reset-password?token="));
+        assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
     }

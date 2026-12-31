@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alerts SET sent_at = now()\n             WHERE id = ANY($1) AND sent_at IS NULL AND failed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "de561301228726666ffd08be5b038787bb9f31a1f6eebf1067efab0b68c9957e"
+}

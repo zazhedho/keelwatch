@@ -113,7 +113,7 @@ Redis is back.
 
 **Authentication and email.** `JWT_SECRET` is required and must contain at least 32 characters. SMTP settings and
 `PASSWORD_RESET_URL` are required; `SMTP_HOST` and `SMTP_FROM` cannot be omitted even when registration is closed.
-Registration is closed by default. Set `REGISTRATION_ENABLED=true` to open it; `REGISTER_OTP_ENABLED` defaults to true.
+Registration is closed by default. Set `REGISTRATION_ENABLED=true` and `REGISTER_OTP_ENABLED=false` to open it; OTP registration is disabled.
 `SMTP_TLS` accepts `starttls`, `tls` or `none` and defaults to `starttls`, and `SMTP_PORT` defaults to 587. For local
 development, Compose starts Mailpit as the SMTP server; its inbox is at `http://127.0.0.1:18026`.
 

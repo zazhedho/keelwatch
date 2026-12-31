@@ -3,8 +3,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use api::{HeaderValue, HttpOptions};
-use authkit::{Config as AuthConfig, IpNet, Registration, SmtpOptions, SmtpTls};
+use authkit::{Config as AuthConfig, IpNet, Registration};
 use infra::database::{DatabaseConnection, DatabaseOptions, PgSslMode};
+use infra::mail::{SmtpSettings, SmtpTls};
 use infra::redis::RedisConnection;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -36,7 +37,7 @@ pub struct Config {
     pub database: DatabaseOptions,
     pub redis: RedisConnection,
     pub auth: AuthConfig,
-    pub smtp: SmtpOptions,
+    pub smtp: SmtpSettings,
     pub run_migration: bool,
     pub http: HttpOptions,
     pub shutdown_delay: Duration,
@@ -165,7 +166,7 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
         }
     }
 
-    fn auth(&mut self, app_name: &str) -> (AuthConfig, SmtpOptions) {
+    fn auth(&mut self, app_name: &str) -> (AuthConfig, SmtpSettings) {
         let jwt_secret = (self.lookup)("JWT_SECRET").unwrap_or_default();
         if jwt_secret.chars().count() < 32 {
             self.problem("JWT_SECRET", "must contain at least 32 characters");
@@ -174,6 +175,12 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
             self.parse("REGISTRATION_ENABLED", false, "must be true or false");
         let register_otp_enabled =
             self.parse("REGISTER_OTP_ENABLED", true, "must be true or false");
+        if registration_enabled && register_otp_enabled {
+            self.problem(
+                "REGISTRATION_ENABLED and REGISTER_OTP_ENABLED",
+                "cannot both be true",
+            );
+        }
         let smtp_host = self.required("SMTP_HOST", "is required");
         let smtp_port = self.port("SMTP_PORT", Some(587));
         let smtp_tls = self.smtp_tls();
@@ -186,14 +193,13 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
                 "require TLS when SMTP credentials use a non-loopback host",
             );
         }
-        let smtp = SmtpOptions {
+        let smtp = SmtpSettings {
             host: smtp_host,
             port: smtp_port,
             username,
             password,
             from,
             tls: smtp_tls,
-            app_name: app_name.to_owned(),
         };
         let mut auth = AuthConfig::new(app_name, jwt_secret);
         auth.registration = if !registration_enabled {
@@ -548,6 +554,13 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(open.auth.registration, Registration::Open);
+    }
+
+    #[test]
+    fn registration_and_otp_cannot_both_be_enabled() {
+        let problem = problem(with_url(&[("REGISTRATION_ENABLED", "true")]));
+        assert!(problem.contains("REGISTRATION_ENABLED"), "{problem}");
+        assert!(problem.contains("REGISTER_OTP_ENABLED"), "{problem}");
     }
 
     #[test]

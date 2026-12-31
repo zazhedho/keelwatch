@@ -9,8 +9,10 @@ use tracing_subscriber::EnvFilter;
 use crate::app::App;
 use crate::config::{Config, Environment};
 
+pub mod alerts;
 mod app;
 mod config;
+mod mail;
 
 enum Command {
     Serve,

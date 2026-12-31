@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alerts SET failed_at = now()\n             WHERE sent_at IS NULL AND failed_at IS NULL\n               AND created_at < now() - interval '24 hours'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "30b3ea38bb1c78f8d870e4fae7be558088f89d8875a353f5359e1169ffb1c5a8"
+}

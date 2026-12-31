@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO incidents (id, monitor_id, started_at, ended_at, error_kind)\n             VALUES ($1, $2, now() - interval '3 minutes',\n                     CASE WHEN $3 = 'recovered' THEN now() ELSE NULL END, 'timeout')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e33d4d8ad3d1b4dedef34bc61f24aed5c66f041821836d609e78f3ad35a350e2"
+}
