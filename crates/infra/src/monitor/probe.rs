@@ -204,13 +204,17 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 count.fetch_add(1, Ordering::SeqCst);
                 let mut bytes = [0; 4096];
-                let read = socket.read(&mut bytes).await.unwrap();
-                received
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&bytes[..read]).into_owned());
-                tokio::time::sleep(delay).await;
-                let _ = socket.write_all(response.as_bytes()).await;
+                // Keep the socket open: a pooled client would send its next request here.
+                while let Ok(read @ 1..) = socket.read(&mut bytes).await {
+                    received
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&bytes[..read]).into_owned());
+                    tokio::time::sleep(delay).await;
+                    if socket.write_all(response.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
             }
         });
         Server {
