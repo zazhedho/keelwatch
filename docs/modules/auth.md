@@ -2,7 +2,7 @@
 
 The server hosts [authkit](https://github.com/zazhedho/authkit-rs#readme) for authentication, sessions and role-based
 permissions. The library does not read environment variables. The host parses configuration, connects PostgreSQL and
-Redis, runs authkit migrations before project migrations, and gives authkit an SMTP or custom mailer. See authkit's
+Redis, runs authkit migrations before project migrations, and gives authkit an SMTP mailer. See authkit's
 README for token rules, payloads, error envelopes and guard behavior.
 
 ## Host configuration
@@ -11,16 +11,14 @@ README for token rules, payloads, error envelopes and guard behavior.
 |---|---|
 | `APP_NAME` | Required. Names the service in emails and separates its tokens and Redis keys from other services. |
 | `JWT_SECRET` | Required signing secret; at least 32 characters. |
-| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Enable or disable registration and require email OTP. Both default to `true`. |
-| `PASSWORD_RESET_URL` | Frontend URL used in reset messages; required when a mailer is configured. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP sender. Compose uses Mailpit on `127.0.0.1:11025` for local development. |
-| `SENDER_URL`, `SENDER_API_KEY`, `SENDER_ID` | Service-sender integration; when `SENDER_URL` is set, `SMTP_*` is ignored. |
+| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Enable or disable registration and require email OTP. Registration defaults to `false`; OTP defaults to `true`. |
+| `PASSWORD_RESET_URL` | Required frontend URL used in reset messages. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Required SMTP settings. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
 | `TRUSTED_PROXIES` | Comma-separated proxy IPs or CIDRs used for client IP rate limits. |
 | `REDIS_URL` or `REDIS_HOST` | Redis 6.2 or newer is required for sessions, limits, OTP and reset tokens. |
 
-The service-sender takes precedence over SMTP. Outside local Mailpit, use TLS for SMTP and HTTPS for service-sender.
-Never log passwords, API keys, tokens, OTPs, reset links or connection URLs. If Redis is unavailable, protected routes
-and `/readyz` return 503.
+SMTP credentials must be set together. Use TLS when credentials connect to a non-loopback host. Never log passwords,
+tokens, OTPs, reset links or connection URLs. If Redis is unavailable, protected routes and `/readyz` return 503.
 
 ## Commands
 

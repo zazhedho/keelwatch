@@ -1,7 +1,7 @@
-# starter-kit-rust
+# Keelwatch
 
-A Rust service template that new projects copy. Read `README.md` for the structure and `docs/adding-a-module.md` before
-adding a module.
+A Rust HTTP service foundation for monitoring users' services. Read `README.md` for the structure and
+`docs/adding-a-module.md` before adding a module.
 
 ## Rules
 
@@ -29,4 +29,4 @@ adding a module.
 ## Definition of done
 
 - `make lint && make test && make sqlx-check` passes, and so does `cargo deny check` when dependencies changed.
-- `.sqlx`, `.env.example`, `docs/modules/` and the Postman collection match the code.
+- `.sqlx`, `.env.example` and `docs/modules/` match the code.

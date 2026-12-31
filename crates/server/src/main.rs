@@ -11,7 +11,6 @@ use crate::config::{Config, Environment};
 
 mod app;
 mod config;
-mod sender;
 
 enum Command {
     Serve,

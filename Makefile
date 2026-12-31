@@ -1,7 +1,7 @@
 # The local services and test URLs from compose.yaml.
-DEV_DATABASE_URL := postgres://postgres:postgres@127.0.0.1:15432/starter_kit
-DEV_REDIS_URL := redis://127.0.0.1:16379/0
-DEV_MAILPIT_URL := http://127.0.0.1:18025
+DEV_DATABASE_URL := postgres://postgres:postgres@127.0.0.1:15434/keelwatch
+DEV_REDIS_URL := redis://127.0.0.1:16381/0
+DEV_MAILPIT_URL := http://127.0.0.1:18026
 AUTHKIT_DIR = $(shell cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "authkit") | .manifest_path' | head -n 1 | sed 's:/Cargo.toml$$::')
 
 # Keeps a typed password off the screen; piped input is untouched.
@@ -38,7 +38,7 @@ test-unit:
 	cargo test -p server --test architecture
 
 services-up:
-	docker compose up -d --wait
+	docker compose --env-file /dev/null up -d --wait
 
 services-down:
 	docker compose down --volumes

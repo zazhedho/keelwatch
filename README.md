@@ -1,7 +1,7 @@
-# Starter Kit Rust
+# Keelwatch
 
-A template for Rust HTTP services: axum, PostgreSQL through sqlx, and Redis. The compiler enforces the
-boundaries between layers, and one example module, `product`, shows every layer working.
+Keelwatch is a Rust HTTP service foundation for monitoring users' services, built with axum, PostgreSQL through sqlx,
+and Redis. Its `product` module is a working reference across layers.
 
 Project API routes require a signed-in account. `/healthcheck` and `/readyz` are public.
 
@@ -12,26 +12,26 @@ You need [rustup](https://rustup.rs) (it installs the toolchain in `rust-toolcha
 ```bash
 cp .env.example .env
 openssl rand -base64 32 # paste the output into JWT_SECRET in .env
-make services-up        # PostgreSQL on 15432, Redis on 16379, Mailpit on 11025 and 18025
+make services-up        # PostgreSQL on 15434, Redis on 16381, Mailpit on 11026 and 18026
 make migrate
-make create-superadmin EMAIL=admin@example.test NAME='Starter Admin' # type the password, it stays hidden
+make create-superadmin EMAIL=admin@example.test NAME='Keelwatch Admin' # type the password, it stays hidden
 make run                # leave the server running; use a second terminal below
 ```
 
 In a second terminal, sign in as the first superadmin and create a product. The password prompt stays hidden:
 
 ```bash
-curl -sS localhost:8080/healthcheck
+curl -sS localhost:8090/healthcheck
 ADMIN_EMAIL=admin@example.test
 printf 'Admin password: '
 IFS= read -r -s ADMIN_PASSWORD
 printf '\n'
 ACCESS_TOKEN=$(printf '%s' "$ADMIN_PASSWORD" |
   jq -Rs --arg email "$ADMIN_EMAIL" '{email: $email, password: .}' |
-  curl -sS localhost:8080/api/auth/login -H 'content-type: application/json' --data-binary @- |
+  curl -sS localhost:8090/api/auth/login -H 'content-type: application/json' --data-binary @- |
   jq -r '.data.access_token')
 unset ADMIN_PASSWORD
-curl -sS localhost:8080/api/products -H 'content-type: application/json' \
+curl -sS localhost:8090/api/products -H 'content-type: application/json' \
   -H "authorization: Bearer $ACCESS_TOKEN" \
   -d '{"sku":"kp-01","name":"Kopi Arabika","price":15000}'
 ```
@@ -75,7 +75,7 @@ crates/
 └── server/    the binary: configuration, wiring, startup and shutdown
 migrations/    SQL, embedded in the binary
 .sqlx/         query metadata, so builds need no database
-docs/          how to add a module, one page per module, the Postman collection
+docs/          how to add a module and one page per module
 ```
 
 A module is a folder with the same name in `domain`, `infra` and `api`. To add one, follow
@@ -111,20 +111,11 @@ When `DATABASE_URL` is set, the others are not read at all. The pool settings `D
 startup. If it later becomes unavailable, `/readyz` and protected routes return 503; authentication cannot proceed until
 Redis is back.
 
-**Authentication and email.** `JWT_SECRET` is required and must contain at least 32 characters. Registration and email OTP
-are enabled by default, so configure a mail sender and `PASSWORD_RESET_URL`. SMTP uses `SMTP_HOST` and `SMTP_FROM`;
+**Authentication and email.** `JWT_SECRET` is required and must contain at least 32 characters. SMTP settings and
+`PASSWORD_RESET_URL` are required; `SMTP_HOST` and `SMTP_FROM` cannot be omitted even when registration is closed.
+Registration is closed by default. Set `REGISTRATION_ENABLED=true` to open it; `REGISTER_OTP_ENABLED` defaults to true.
 `SMTP_TLS` accepts `starttls`, `tls` or `none` and defaults to `starttls`, and `SMTP_PORT` defaults to 587. For local
-development, Compose starts Mailpit as the default SMTP server; its inbox is at `http://127.0.0.1:18025`.
-
-Use `service-sender` by setting `SENDER_URL` and `SENDER_API_KEY`. When `SENDER_URL` is set, `SMTP_*` settings are
-ignored. Use `http://` only for a service-sender on an internal network. On the service-sender side:
-
-- If `SENDER_ID` is set, it must name a sender configured there.
-- The host in `PASSWORD_RESET_URL` must be listed in its `EMAIL_RESET_URL_HOSTS`, and the URL must use `https://` unless
-  it runs in development.
-
-Set `REGISTRATION_ENABLED=false` to close registration, or `REGISTER_OTP_ENABLED=false` to allow registration without
-email verification.
+development, Compose starts Mailpit as the SMTP server; its inbox is at `http://127.0.0.1:18026`.
 
 **Client addresses.** Login and other rate limits count per client IP. `X-Forwarded-For` is only believed when the
 connection comes from an address in `TRUSTED_PROXIES` (IPs or CIDRs, separated by commas). List your reverse proxy there:
@@ -152,7 +143,7 @@ Lists add `total_data`, `total_pages`, `current_page`, `next_page`, `prev_page` 
 current configuration still requires `REDIS_URL` or `REDIS_HOST` and `JWT_SECRET` to be set.
 
 The SQLx Make targets apply authkit migrations before project migrations. If `DEV_DATABASE_URL` points to a database
-that does not exist, they create it; the default database is `starter_kit`.
+that does not exist, they create it; the default database is `keelwatch`.
 
 On SIGINT or SIGTERM, `/readyz` answers 503 for `HTTP_SHUTDOWN_DELAY_SECONDS` while requests are still served. Then the
 listener closes, running requests finish and the connections close. All of it must fit in
@@ -173,7 +164,7 @@ listener closes, running requests finish and the connections close. All of it mu
 
 ```bash
 docker build -t my-service .
-docker run --env-file .env -p 8080:8080 my-service
+docker run --env-file .env -p 8090:8090 my-service
 docker run --env-file .env my-service migrate
 ```
 
@@ -189,6 +180,6 @@ docker run --env-file .env my-service migrate
 1. Copy the files without `.git`, then run `git init`.
 2. Set `APP_NAME` in `.env.example`, the project name in `compose.yaml` and the title of this file.
 3. Add your first module with [the guide](docs/adding-a-module.md), using `product` as the reference.
-4. Remove `product` once your own module works: its folders, its lines in the shared files, its migration, its docs
-   and Postman requests, and `PRODUCT_CACHE_TTL_SECONDS`. Point the tests in `crates/server/src/app.rs` at your module,
+4. Remove `product` once your own module works: its folders, its lines in the shared files, its migration, its docs,
+   and `PRODUCT_CACHE_TTL_SECONDS`. Point the tests in `crates/server/src/app.rs` at your module,
    then run `make sqlx-prepare` against a fresh local database.

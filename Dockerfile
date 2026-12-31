@@ -19,6 +19,6 @@ USER app
 
 # The binary listens on 127.0.0.1 by default, which nothing outside the container can reach.
 ENV HOST=0.0.0.0
-EXPOSE 8080
+EXPOSE 8090
 
 ENTRYPOINT ["/app/server"]

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use api::{HttpOptions, Readiness, Services};
 use async_trait::async_trait;
-use authkit::{Kit, Mailer, SmtpMailer, SmtpOptions};
+use authkit::{Config as AuthConfig, Kit, Mailer, SmtpMailer, SmtpOptions};
 use domain::product::{ProductRepository, ProductService};
 use infra::database::{self, PgPool};
 use infra::product::{CachedProductRepository, PgProductRepository};
@@ -15,8 +15,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::config::{Config, ServiceSenderOptions};
-use crate::sender::SenderMailer;
+use crate::config::Config;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -51,17 +50,17 @@ impl Readiness for ServerReadiness {
 }
 
 impl App {
-    pub async fn build(mut config: Config) -> anyhow::Result<Self> {
+    pub async fn build(config: Config) -> anyhow::Result<Self> {
         let pool = database::connect(&config.database).await?;
         let redis = redis::connect(&config.redis).await?;
         if config.run_migration {
             authkit::migrate(&pool).await?;
             database::migrate(&pool).await?;
         }
-        let kit = make_kit(&mut config, &pool, redis.clone())?;
         let services = Services {
-            product: product_service(&pool, redis, &config),
+            product: product_service(&pool, redis.clone(), &config),
         };
+        let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
         Ok(Self {
             pool,
             kit,
@@ -128,39 +127,25 @@ fn product_service(
     Arc::new(ProductService::new(repository))
 }
 
-pub async fn account_kit(mut config: Config) -> anyhow::Result<(PgPool, Kit)> {
+pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
     let pool = database::connect(&config.database).await?;
     let redis = redis::connect(&config.redis).await?;
-    let kit = make_kit(&mut config, &pool, redis)?;
+    let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
     Ok((pool, kit))
 }
 
-fn make_kit(config: &mut Config, pool: &PgPool, redis: ConnectionManager) -> anyhow::Result<Kit> {
-    Kit::new(
-        config.auth.clone(),
-        pool.clone(),
-        redis,
-        mailer(config.smtp.take(), config.sender.take())?,
-    )
-    .context("cannot initialize authkit")
+fn make_kit(
+    auth: AuthConfig,
+    smtp: SmtpOptions,
+    pool: &PgPool,
+    redis: ConnectionManager,
+) -> anyhow::Result<Kit> {
+    Kit::new(auth, pool.clone(), redis, Some(mailer(smtp)?)).context("cannot initialize authkit")
 }
 
-fn mailer(
-    smtp: Option<SmtpOptions>,
-    sender: Option<ServiceSenderOptions>,
-) -> anyhow::Result<Option<Arc<dyn Mailer>>> {
-    if let Some(sender) = sender {
-        return SenderMailer::new(
-            sender.url,
-            sender.api_key,
-            sender.sender_id,
-            sender.app_name,
-        )
-        .map(|mailer| Some(Arc::new(mailer) as Arc<dyn Mailer>))
-        .context("cannot configure service-sender");
-    }
-    smtp.map(|options| SmtpMailer::new(options).map(|mailer| Arc::new(mailer) as Arc<dyn Mailer>))
-        .transpose()
+fn mailer(smtp: SmtpOptions) -> anyhow::Result<Arc<dyn Mailer>> {
+    SmtpMailer::new(smtp)
+        .map(|mailer| Arc::new(mailer) as Arc<dyn Mailer>)
         .context("cannot configure SMTP")
 }
 
@@ -204,8 +189,9 @@ mod tests {
         let mut auth =
             authkit::Config::new(app_name.clone(), "authkit-test-secret-long-enough-000");
         auth.registration = authkit::Registration::Closed;
+        auth.password_reset_url = Some("http://localhost:8090/reset-password".to_owned());
         Config {
-            app_name,
+            app_name: app_name.clone(),
             environment: Environment::Development,
             address: "127.0.0.1:0".parse().unwrap(),
             log_filter: "info".into(),
@@ -216,8 +202,15 @@ mod tests {
             },
             redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
             auth,
-            smtp: None,
-            sender: None,
+            smtp: SmtpOptions {
+                host: "127.0.0.1".to_owned(),
+                port: 11026,
+                username: None,
+                password: None,
+                from: "Keelwatch <no-reply@example.test>".to_owned(),
+                tls: authkit::SmtpTls::None,
+                app_name: app_name.clone(),
+            },
             product_cache_ttl: Duration::from_secs(60),
             run_migration: true,
             http: HttpOptions {
@@ -228,27 +221,6 @@ mod tests {
             shutdown_delay: Duration::from_millis(300),
             shutdown_timeout: Duration::from_secs(5),
         }
-    }
-
-    #[test]
-    fn service_sender_takes_precedence_over_smtp() {
-        let smtp = SmtpOptions {
-            host: "localhost".to_owned(),
-            port: 0,
-            username: None,
-            password: None,
-            from: "not-an-address".to_owned(),
-            tls: authkit::SmtpTls::None,
-            app_name: "Shop".to_owned(),
-        };
-        let sender = ServiceSenderOptions {
-            url: "http://sender.test".to_owned(),
-            api_key: "api-key-secret".to_owned(),
-            sender_id: None,
-            app_name: "Shop".to_owned(),
-        };
-
-        assert!(mailer(Some(smtp), Some(sender)).is_ok_and(|mailer| mailer.is_some()));
     }
 
     struct Running {
@@ -336,7 +308,7 @@ mod tests {
     }
 
     async fn mailpit_otp(base_url: &str, email: &str) -> String {
-        let client = crate::sender::client_builder().unwrap().build().unwrap();
+        let client = infra::http::client_builder().unwrap().build().unwrap();
         let mut message_id = None;
         for _ in 0..100 {
             let summary = client
@@ -647,16 +619,16 @@ mod tests {
     async fn registration_otp_is_received_through_mailpit(pool: PgPool) {
         let mut config = config(&pool);
         config.auth.registration = authkit::Registration::OpenWithOtp;
-        config.auth.password_reset_url = Some("http://localhost:3000/reset-password".to_owned());
-        config.smtp = Some(SmtpOptions {
+        config.auth.password_reset_url = Some("http://localhost:8090/reset-password".to_owned());
+        config.smtp = SmtpOptions {
             host: "127.0.0.1".to_owned(),
-            port: 11025,
+            port: 11026,
             username: None,
             password: None,
-            from: "Starter Kit <no-reply@example.test>".to_owned(),
+            from: "Keelwatch <no-reply@example.test>".to_owned(),
             tls: authkit::SmtpTls::None,
             app_name: config.app_name.clone(),
-        });
+        };
         let running = start(config).await;
         let email = format!("otp-{}@example.test", uuid::Uuid::new_v4());
         let request = format!(r#"{{"email":"{email}"}}"#);

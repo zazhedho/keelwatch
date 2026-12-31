@@ -14,7 +14,7 @@ Each route needs its matching permission. `superadmin` bypasses permission check
 | `DELETE /api/products/{id}` | `products:delete` | 200 without `data` | 400, 401, 403, 404 |
 
 ```bash
-curl -sS localhost:8080/api/products -H 'content-type: application/json' \
+curl -sS localhost:8090/api/products -H 'content-type: application/json' \
   -H "authorization: Bearer $ACCESS_TOKEN" \
   -d '{"sku": "kp-01", "name": "Kopi Arabika", "price": 15000}'
 ```
