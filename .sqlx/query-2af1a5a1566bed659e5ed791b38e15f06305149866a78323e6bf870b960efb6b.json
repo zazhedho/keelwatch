@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT incident.id, incident.started_at, incident.ended_at,\n                    incident.error_kind, incident.status_code\n             FROM incidents AS incident\n             JOIN monitors AS monitor ON monitor.id = incident.monitor_id\n             WHERE monitor.owner_id = $1 AND monitor.id = $2\n             ORDER BY incident.started_at DESC\n             LIMIT $3 OFFSET $4",
+  "query": "SELECT incident.id, incident.started_at, incident.ended_at,\n                    incident.error_kind, incident.status_code\n             FROM incidents AS incident\n             JOIN monitors AS monitor ON monitor.id = incident.monitor_id\n             WHERE monitor.owner_id = $1 AND monitor.id = $2\n             ORDER BY incident.started_at DESC, incident.id DESC\n             LIMIT $3 OFFSET $4",
   "describe": {
     "columns": [
       {
@@ -75,5 +75,5 @@
       true
     ]
   },
-  "hash": "a536baff52c7fc29831bc4946c517a285d4b7baedc8550b6e64c2fa79ff6269a"
+  "hash": "2af1a5a1566bed659e5ed791b38e15f06305149866a78323e6bf870b960efb6b"
 }

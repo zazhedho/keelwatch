@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use domain::machine::{Machine, MachineError, MachineRepository, MonitorCounts, ValidMachine};
 use domain::shared::{Page, PageRequest};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -12,6 +12,39 @@ pub struct PgMachineRepository {
 impl PgMachineRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    async fn find_on(
+        connection: &mut PgConnection,
+        owner: Uuid,
+        id: Uuid,
+    ) -> Result<Machine, MachineError> {
+        sqlx::query_as!(
+            MachineRow,
+            "SELECT machine.id, machine.name, machine.note,
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'up'
+                    ) AS \"up!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'down'
+                    ) AS \"down!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'pending'
+                    ) AS \"pending!\",
+                    count(monitor.id) FILTER (WHERE monitor.paused) AS \"paused!\",
+                    machine.created_at, machine.updated_at
+             FROM machines AS machine
+             LEFT JOIN monitors AS monitor
+               ON monitor.machine_id = machine.id AND monitor.owner_id = machine.owner_id
+             WHERE machine.owner_id = $1 AND machine.id = $2
+             GROUP BY machine.id",
+            owner,
+            id,
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map(Into::into)
+        .map_err(machine_error)
     }
 }
 
@@ -95,32 +128,8 @@ impl MachineRepository for PgMachineRepository {
     }
 
     async fn find(&self, owner: Uuid, id: Uuid) -> Result<Machine, MachineError> {
-        sqlx::query_as!(
-            MachineRow,
-            "SELECT machine.id, machine.name, machine.note,
-                    count(monitor.id) FILTER (
-                        WHERE NOT monitor.paused AND monitor.state = 'up'
-                    ) AS \"up!\",
-                    count(monitor.id) FILTER (
-                        WHERE NOT monitor.paused AND monitor.state = 'down'
-                    ) AS \"down!\",
-                    count(monitor.id) FILTER (
-                        WHERE NOT monitor.paused AND monitor.state = 'pending'
-                    ) AS \"pending!\",
-                    count(monitor.id) FILTER (WHERE monitor.paused) AS \"paused!\",
-                    machine.created_at, machine.updated_at
-             FROM machines AS machine
-             LEFT JOIN monitors AS monitor
-               ON monitor.machine_id = machine.id AND monitor.owner_id = machine.owner_id
-             WHERE machine.owner_id = $1 AND machine.id = $2
-             GROUP BY machine.id",
-            owner,
-            id,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map(Into::into)
-        .map_err(machine_error)
+        let mut connection = self.pool.acquire().await.map_err(machine_error)?;
+        Self::find_on(&mut connection, owner, id).await
     }
 
     async fn list(&self, owner: Uuid, page: PageRequest) -> Result<Page<Machine>, MachineError> {
@@ -172,6 +181,7 @@ impl MachineRepository for PgMachineRepository {
         id: Uuid,
         machine: &ValidMachine,
     ) -> Result<Machine, MachineError> {
+        let mut transaction = self.pool.begin().await.map_err(machine_error)?;
         let result = sqlx::query!(
             "UPDATE machines
              SET name = $3, note = $4, updated_at = now()
@@ -181,13 +191,15 @@ impl MachineRepository for PgMachineRepository {
             machine.name(),
             machine.note(),
         )
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(machine_error)?;
         if result.rows_affected() == 0 {
             return Err(MachineError::NotFound);
         }
-        self.find(owner, id).await
+        let updated = Self::find_on(&mut transaction, owner, id).await?;
+        transaction.commit().await.map_err(machine_error)?;
+        Ok(updated)
     }
 
     async fn delete(&self, owner: Uuid, id: Uuid) -> Result<(), MachineError> {
