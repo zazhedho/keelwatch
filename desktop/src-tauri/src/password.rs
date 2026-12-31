@@ -8,10 +8,10 @@ const ALPHABET: &[u8] =
 const SAMPLE_LIMIT: usize = 256 / ALPHABET.len() * ALPHABET.len();
 
 pub(crate) fn generate(name: &str, email: &str) -> Result<String, AppError> {
-    let local = email.split_once('@').map_or(email, |(local, _)| local);
+    let local = email_local_part(email);
     let forbidden: Vec<String> = std::iter::once(name.trim())
         .chain(name.split(|c: char| !c.is_alphabetic() && !c.is_ascii_digit()))
-        .chain(std::iter::once(local))
+        .chain(std::iter::once(local.as_str()))
         .filter(|part| part.chars().count() >= 3)
         .map(|part| part.case_fold().collect())
         .collect();
@@ -50,4 +50,20 @@ fn forbidden_triple(triple: &[u8]) -> bool {
     let step = i16::from(*b) - i16::from(*a);
     (digits && a == b && b == c)
         || ((digits || letters) && step.abs() == 1 && step == i16::from(*c) - i16::from(*b))
+}
+
+fn email_local_part(email: &str) -> String {
+    let mut email = email.trim_matches(' ').to_lowercase();
+    if let Some(separator) = email.find('@') {
+        email.truncate(separator);
+    }
+    email
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn email_local_part_matches_authkit_normalization() {
+        assert_eq!(super::email_local_part("  Wes@Example.test  "), "wes");
+    }
 }

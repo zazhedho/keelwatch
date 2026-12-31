@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -134,12 +134,17 @@ impl Client {
                     inner.http.endpoint(LOGIN)?,
                     None,
                     Some(&body),
-                    &[&email, &password],
+                    &[&password],
                 )
                 .await?;
             let tokens = decode_tokens(value)?;
-            session.generation = session.generation.wrapping_add(1);
-            inner.install(&mut session, tokens).await
+            inner.save_refresh(tokens.refresh_token).await?;
+            *session = Session {
+                generation: session.generation.wrapping_add(1),
+                access: Some(tokens.access_token.into()),
+                ..Session::default()
+            };
+            Ok(())
         })
         .await
     }
@@ -147,35 +152,24 @@ impl Client {
     pub(crate) async fn logout(&self) -> Result<(), AppError> {
         let inner = self.0.clone();
         detached(async move {
-            let mut session = inner.session.lock().await;
-            let url = inner.http.endpoint(LOGOUT)?;
-            if session.access.is_none() {
-                let _ = inner.rotate(&mut session).await;
-            }
-            if let Ok(auth) = session.authorization() {
-                let result = inner
-                    .http
-                    .send(
-                        Method::POST,
-                        url.clone(),
-                        Some(&auth.access),
-                        None::<&()>,
-                        &[],
-                    )
-                    .await;
-                if result.as_ref().is_err_and(|error| error.unauthorized()) {
-                    let _ = inner.rotate(&mut session).await;
-                    if let Ok(updated) = session.authorization()
-                        && !Arc::ptr_eq(&auth.access, &updated.access)
-                    {
-                        let _ = inner
-                            .http
-                            .send(Method::POST, url, Some(&updated.access), None::<&()>, &[])
-                            .await;
+            let (access, refresh, cleared) = {
+                let mut session = inner.session.lock().await;
+                let access = session.access.take();
+                let refresh = match session.pending_refresh.take() {
+                    None if !session.signed_out => {
+                        inner.vault(|vault| vault.load()).await.unwrap_or_default()
                     }
-                }
-            }
-            inner.clear(&mut session).await
+                    pending => pending,
+                };
+                let cleared = inner.clear(&mut session).await;
+                (access, refresh, cleared)
+            };
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                inner.revoke(access.as_deref(), refresh.as_deref()),
+            )
+            .await;
+            cleared
         })
         .await
     }
@@ -229,7 +223,7 @@ impl Client {
                 self.0.http.endpoint(FORGOT)?,
                 None,
                 Some(&body),
-                &[&email],
+                &[],
             )
             .await?;
         Ok(())
@@ -247,7 +241,7 @@ impl Client {
             };
             match self
                 .0
-                .authenticated(Method::POST, url.clone(), Some(&body), &[&email, &password])
+                .authenticated(Method::POST, url.clone(), Some(&body), &[&password])
                 .await
             {
                 Ok(_) => break,
@@ -299,8 +293,7 @@ impl Inner {
     }
 
     async fn install(&self, session: &mut Session, tokens: Tokens) -> Result<(), AppError> {
-        let refresh = tokens.refresh_token.clone();
-        let saved = self.vault(move |vault| vault.save(&refresh)).await;
+        let saved = self.save_refresh(tokens.refresh_token.clone()).await;
         session.signed_out = false;
         session.access = Some(tokens.access_token.into());
         session.pending_refresh = if saved.is_err() {
@@ -311,6 +304,10 @@ impl Inner {
         saved
     }
 
+    async fn save_refresh(&self, refresh: String) -> Result<(), AppError> {
+        self.vault(move |vault| vault.save(&refresh)).await
+    }
+
     async fn clear(&self, session: &mut Session) -> Result<(), AppError> {
         *session = Session {
             generation: session.generation.wrapping_add(1),
@@ -318,6 +315,32 @@ impl Inner {
             ..Session::default()
         };
         self.vault(|vault| vault.clear()).await
+    }
+
+    async fn revoke(&self, access: Option<&str>, refresh: Option<&str>) -> Result<(), AppError> {
+        let url = self.http.endpoint(LOGOUT)?;
+        if let Some(access) = access {
+            let result = self
+                .http
+                .send(Method::POST, url.clone(), Some(access), None::<&()>, &[])
+                .await;
+            if !result.as_ref().is_err_and(|error| error.unauthorized()) {
+                return result.map(|_| ());
+            }
+        }
+        if let Some(refresh) = refresh {
+            let tokens = self.exchange_refresh(refresh).await?;
+            self.http
+                .send(
+                    Method::POST,
+                    url,
+                    Some(&tokens.access_token),
+                    None::<&()>,
+                    &[],
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     async fn ensure_access(&self, session: &mut Session) -> Result<Authorization, AppError> {
@@ -343,10 +366,19 @@ impl Inner {
             };
             token
         };
+        let result = self.exchange_refresh(refresh).await;
+        if result.as_ref().is_err_and(|error| error.unauthorized()) {
+            self.clear(session).await?;
+            return Err(AppError::SignedOut);
+        }
+        self.install(session, result?).await
+    }
+
+    async fn exchange_refresh(&self, refresh: &str) -> Result<Tokens, AppError> {
         let body = Refresh {
             refresh_token: refresh,
         };
-        let result = self
+        let value = self
             .http
             .send(
                 Method::POST,
@@ -355,12 +387,8 @@ impl Inner {
                 Some(&body),
                 &[refresh],
             )
-            .await;
-        if result.as_ref().is_err_and(|error| error.unauthorized()) {
-            self.clear(session).await?;
-            return Err(AppError::SignedOut);
-        }
-        self.install(session, decode_tokens(result?)?).await
+            .await?;
+        decode_tokens(value)
     }
 
     async fn authorization(self: &Arc<Self>) -> Result<Authorization, AppError> {
@@ -406,6 +434,7 @@ impl Inner {
         secrets: &[&str],
     ) -> Result<Value, AppError> {
         let auth = self.authorization().await?;
+        let generation = auth.generation;
         let result = self
             .http
             .send(
@@ -416,13 +445,25 @@ impl Inner {
                 secrets,
             )
             .await;
+        self.check_generation(generation).await?;
         if !result.as_ref().is_err_and(|error| error.unauthorized()) {
             return result;
         }
-        let auth = self.refresh(auth.generation, Some(auth.access)).await?;
-        self.http
+        let auth = self.refresh(generation, Some(auth.access)).await?;
+        self.check_generation(generation).await?;
+        let result = self
+            .http
             .send(method, url, Some(&auth.access), body, secrets)
-            .await
+            .await;
+        self.check_generation(generation).await?;
+        result
+    }
+
+    async fn check_generation(&self, generation: u64) -> Result<(), AppError> {
+        if self.session.lock().await.generation != generation {
+            return Err(AppError::SignedOut);
+        }
+        Ok(())
     }
 }
 

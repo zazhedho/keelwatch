@@ -45,6 +45,8 @@ struct MemoryVault {
     token: Mutex<Option<String>>,
     read_denied: AtomicBool,
     write_denied: AtomicBool,
+    clear_denied: AtomicBool,
+    writes: AtomicUsize,
 }
 
 impl Vault for MemoryVault {
@@ -59,11 +61,15 @@ impl Vault for MemoryVault {
         if self.write_denied.load(SeqCst) {
             return Err(VaultError);
         }
+        self.writes.fetch_add(1, SeqCst);
         *self.token.lock().unwrap() = Some(token.to_owned());
         Ok(())
     }
 
     fn clear(&self) -> Result<(), VaultError> {
+        if self.clear_denied.load(SeqCst) {
+            return Err(VaultError);
+        }
         *self.token.lock().unwrap() = None;
         Ok(())
     }
@@ -254,6 +260,7 @@ async fn refresh_finishes_after_caller_is_cancelled() {
     let vault = Arc::new(MemoryVault::default());
     let sent = Arc::new(Notify::new());
     let respond = Arc::new(Notify::new());
+    let refreshes = Arc::new(AtomicUsize::new(0));
     let server = serve(
         login_route()
             .route(
@@ -270,7 +277,9 @@ async fn refresh_finishes_after_caller_is_cancelled() {
                 ROTATE,
                 post({
                     let (sent, respond) = (sent.clone(), respond.clone());
+                    let refreshes = refreshes.clone();
                     move || async move {
+                        refreshes.fetch_add(1, SeqCst);
                         sent.notify_one();
                         respond.notified().await;
                         session_reply(ACCESS, REFRESH)
@@ -290,14 +299,14 @@ async fn refresh_finishes_after_caller_is_cancelled() {
     original.abort();
     assert!(original.await.unwrap_err().is_cancelled());
     respond.notify_one();
-    assert_eq!(
-        timeout(Duration::from_secs(5), get_monitors(&client))
-            .await
-            .unwrap()
-            .unwrap(),
-        ok().0
-    );
-    assert!(vault.has(REFRESH));
+    timeout(Duration::from_secs(2), async {
+        while !vault.has(REFRESH) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(refreshes.load(SeqCst), 1);
 }
 
 #[tokio::test]
@@ -467,7 +476,7 @@ async fn redirects_never_reach_a_different_origin() {
 }
 
 #[tokio::test]
-async fn logout_tries_server_before_clearing_vault() {
+async fn logout_clears_vault_before_contacting_server() {
     let vault = Arc::new(MemoryVault::default());
     let attempted = Arc::new(AtomicBool::new(false));
     let server = serve(login_route().route(
@@ -476,7 +485,7 @@ async fn logout_tries_server_before_clearing_vault() {
             let (vault, attempted) = (vault.clone(), attempted.clone());
             move |headers: HeaderMap| async move {
                 assert!(bearer(&headers, OLD_ACCESS));
-                assert!(vault.has(OLD_REFRESH));
+                assert!(vault.load().unwrap().is_none());
                 attempted.store(true, SeqCst);
                 error(StatusCode::SERVICE_UNAVAILABLE, "offline")
             }
@@ -661,64 +670,6 @@ async fn invitation_retries_weak_password_and_reports_mail_request_failure() {
 }
 
 #[tokio::test]
-async fn login_reply_and_errors_do_not_reveal_secrets() {
-    let vault = Arc::new(MemoryVault::default());
-    let server = serve(login_route().route(MONITORS, get(|| async {
-        (StatusCode::BAD_REQUEST, Json(json!({
-            "code": 400, "status": false,
-            "error": [{"field": "password", "code": "invalid_format",
-                "message": format!("{EMAIL} {PASSWORD} {OLD_ACCESS} {OLD_REFRESH} https://monitor.example.test")}],
-        })))
-    }))).await;
-    let client = Client::new(server.0.clone(), vault.clone()).unwrap();
-    assert_eq!(
-        client.login(EMAIL.to_owned(), PASSWORD.to_owned()).await,
-        Ok(())
-    );
-    assert!(vault.has(OLD_REFRESH));
-    let error = get_monitors(&client).await.unwrap_err();
-    for value in [serde_json::to_string(&error).unwrap(), format!("{error:?}")] {
-        for secret in [
-            EMAIL,
-            PASSWORD,
-            OLD_ACCESS,
-            OLD_REFRESH,
-            "https://monitor.example.test",
-        ] {
-            assert!(!value.contains(secret));
-        }
-    }
-}
-
-#[tokio::test]
-async fn logout_uses_new_access_even_if_vault_save_fails() {
-    let vault = Arc::new(MemoryVault::default());
-    vault.save(OLD_REFRESH).unwrap();
-    vault.write_denied.store(true, SeqCst);
-    let attempted = Arc::new(AtomicBool::new(false));
-    let server = serve(
-        Router::new()
-            .route(ROTATE, post(|| async { session_reply(ACCESS, REFRESH) }))
-            .route(
-                LOGOUT,
-                post({
-                    let attempted = attempted.clone();
-                    move |headers: HeaderMap| async move {
-                        assert!(bearer(&headers, ACCESS));
-                        attempted.store(true, SeqCst);
-                        ok()
-                    }
-                }),
-            ),
-    )
-    .await;
-    let client = Client::new(server.0.clone(), vault.clone()).unwrap();
-    assert_eq!(client.logout().await, Ok(()));
-    assert!(attempted.load(SeqCst));
-    assert!(vault.load().unwrap().is_none());
-}
-
-#[tokio::test]
 async fn generic_requests_refuse_credential_envelopes() {
     let server = serve(login_route().route(
         MONITORS,
@@ -730,4 +681,378 @@ async fn generic_requests_refuse_credential_envelopes() {
         get_monitors(&client).await,
         Err(AppError::Internal)
     ));
+}
+
+#[test]
+fn only_https_origins_use_system_proxy() {
+    let localhost = Url::parse("http://localhost:8090").unwrap();
+    let https = Url::parse("https://api.example.test").unwrap();
+    assert!(!crate::http::uses_system_proxy(&localhost));
+    assert!(crate::http::uses_system_proxy(&https));
+}
+
+#[test]
+fn instance_locks_block_only_matching_origins_and_release_on_drop() {
+    let temp =
+        std::env::temp_dir().join(format!("keelwatch-instance-{}", getrandom::u64().unwrap()));
+    let first = crate::acquire_instance_lock(&temp, "https://api.example.test")
+        .unwrap()
+        .unwrap();
+    let matching = crate::acquire_instance_lock(&temp, "https://api.example.test").unwrap();
+    let different = crate::acquire_instance_lock(&temp, "http://localhost:8090").unwrap();
+    drop(first);
+    let reopened = crate::acquire_instance_lock(&temp, "https://api.example.test").unwrap();
+    let results = (matching.is_none(), different.is_some(), reopened.is_some());
+    drop((matching, different, reopened));
+    std::fs::remove_dir_all(temp).unwrap();
+    assert_eq!(results, (true, true, true));
+}
+
+#[tokio::test]
+async fn logout_revokes_with_one_refresh_and_never_saves_rotated_tokens() {
+    for has_access in [false, true] {
+        let vault = Arc::new(MemoryVault::default());
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let server = serve(
+            login_route()
+                .route(
+                    ROTATE,
+                    post({
+                        let (vault, refreshes) = (vault.clone(), refreshes.clone());
+                        move |Json(body): Json<Value>| async move {
+                            assert!(body["refresh_token"] == OLD_REFRESH);
+                            assert!(vault.load().unwrap().is_none());
+                            refreshes.fetch_add(1, SeqCst);
+                            session_reply(ACCESS, REFRESH)
+                        }
+                    }),
+                )
+                .route(
+                    LOGOUT,
+                    post({
+                        let (vault, attempts) = (vault.clone(), attempts.clone());
+                        move |headers: HeaderMap| async move {
+                            attempts.fetch_add(1, SeqCst);
+                            assert!(vault.load().unwrap().is_none());
+                            if bearer(&headers, OLD_ACCESS) {
+                                return error(StatusCode::UNAUTHORIZED, "unauthorized")
+                                    .into_response();
+                            }
+                            assert!(bearer(&headers, ACCESS));
+                            ok().into_response()
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let client = if has_access {
+            sign_in(&server, vault.clone()).await
+        } else {
+            vault.save(OLD_REFRESH).unwrap();
+            Client::new(server.0.clone(), vault.clone()).unwrap()
+        };
+        assert_eq!(client.logout().await, Ok(()));
+        assert_eq!(refreshes.load(SeqCst), 1);
+        assert_eq!(attempts.load(SeqCst), 1 + usize::from(has_access));
+        assert_eq!(vault.writes.load(SeqCst), 1);
+        assert_eq!(client.session_state().await, Ok(SessionState::SignedOut));
+    }
+}
+
+#[tokio::test]
+async fn logout_with_clear_error_still_revokes_without_blocking_login() {
+    let vault = Arc::new(MemoryVault::default());
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let server = serve(
+        Router::new()
+            .route(
+                LOGIN,
+                post(|Json(body): Json<Value>| async move {
+                    if body["email"] == EMAIL {
+                        session_reply(OLD_ACCESS, OLD_REFRESH)
+                    } else {
+                        session_reply(ACCESS, REFRESH)
+                    }
+                }),
+            )
+            .route(
+                LOGOUT,
+                post({
+                    let (started, release) = (started.clone(), release.clone());
+                    move |headers: HeaderMap| async move {
+                        assert!(bearer(&headers, OLD_ACCESS));
+                        started.notify_one();
+                        release.notified().await;
+                        ok()
+                    }
+                }),
+            ),
+    )
+    .await;
+    let client = sign_in(&server, vault.clone()).await;
+    vault.clear_denied.store(true, SeqCst);
+    let logout = tokio::spawn({
+        let client = client.clone();
+        async move { client.logout().await }
+    });
+    timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    vault.clear_denied.store(false, SeqCst);
+    let logged_in = timeout(
+        Duration::from_secs(2),
+        client.login("next@example.test".into(), PASSWORD.into()),
+    )
+    .await;
+    release.notify_one();
+    assert_eq!(logged_in.unwrap(), Ok(()));
+    assert_eq!(logout.await.unwrap(), Err(AppError::Internal));
+    assert!(vault.has(REFRESH));
+    assert_eq!(client.session_state().await, Ok(SessionState::SignedIn));
+}
+
+#[tokio::test]
+async fn logout_finishes_when_the_server_hangs() {
+    let server = serve(login_route().route(LOGOUT, post(std::future::pending::<StatusCode>))).await;
+    let vault = Arc::new(MemoryVault::default());
+    let client = sign_in(&server, vault.clone()).await;
+    assert_eq!(
+        timeout(Duration::from_secs(6), client.logout())
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    assert!(vault.load().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn old_session_replies_are_dropped_before_and_after_a_retry() {
+    for (retry, status) in [
+        (false, StatusCode::OK),
+        (false, StatusCode::FORBIDDEN),
+        (false, StatusCode::UNAUTHORIZED),
+        (true, StatusCode::OK),
+        (true, StatusCode::FORBIDDEN),
+    ] {
+        let ready = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let server = serve(
+            login_route()
+                .route(
+                    MONITORS,
+                    get({
+                        let (ready, release) = (ready.clone(), release.clone());
+                        move |headers: HeaderMap| async move {
+                            if retry && bearer(&headers, OLD_ACCESS) {
+                                return error(StatusCode::UNAUTHORIZED, "unauthorized")
+                                    .into_response();
+                            }
+                            ready.notify_one();
+                            release.notified().await;
+                            if status.is_success() {
+                                ok().into_response()
+                            } else {
+                                error(status, "earlier_session").into_response()
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    ROTATE,
+                    post({
+                        let refreshes = refreshes.clone();
+                        move || async move {
+                            refreshes.fetch_add(1, SeqCst);
+                            session_reply(ACCESS, REFRESH)
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let client = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        let request = tokio::spawn({
+            let client = client.clone();
+            async move { get_monitors(&client).await }
+        });
+        timeout(Duration::from_secs(2), ready.notified())
+            .await
+            .unwrap();
+        client.login(EMAIL.into(), PASSWORD.into()).await.unwrap();
+        release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(2), request)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(AppError::SignedOut)
+        );
+        assert_eq!(refreshes.load(SeqCst), usize::from(retry));
+    }
+}
+
+#[tokio::test]
+async fn login_save_failure_keeps_the_existing_session_and_generation() {
+    let vault = Arc::new(MemoryVault::default());
+    let ready = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let server = serve(
+        Router::new()
+            .route(
+                LOGIN,
+                post(|Json(body): Json<Value>| async move {
+                    if body["email"] == EMAIL {
+                        session_reply(OLD_ACCESS, OLD_REFRESH)
+                    } else {
+                        session_reply(ACCESS, REFRESH)
+                    }
+                }),
+            )
+            .route(
+                MONITORS,
+                get({
+                    let (ready, release) = (ready.clone(), release.clone());
+                    move |headers: HeaderMap| async move {
+                        assert!(bearer(&headers, OLD_ACCESS));
+                        ready.notify_one();
+                        release.notified().await;
+                        ok()
+                    }
+                }),
+            ),
+    )
+    .await;
+    let client = sign_in(&server, vault.clone()).await;
+    let request = tokio::spawn({
+        let client = client.clone();
+        async move { get_monitors(&client).await }
+    });
+    timeout(Duration::from_secs(2), ready.notified())
+        .await
+        .unwrap();
+    vault.write_denied.store(true, SeqCst);
+    assert_eq!(
+        client
+            .login("next@example.test".into(), PASSWORD.into())
+            .await,
+        Err(AppError::Internal)
+    );
+    assert!(vault.has(OLD_REFRESH));
+    release.notify_one();
+    assert_eq!(request.await.unwrap(), Ok(ok().0));
+    let next = get_monitors(&client);
+    release.notify_one();
+    assert_eq!(
+        timeout(Duration::from_secs(2), next).await.unwrap(),
+        Ok(ok().0)
+    );
+}
+
+#[tokio::test]
+async fn successful_non_json_and_empty_replies_are_offline() {
+    let server = serve(
+        login_route()
+            .route("/api/portal", get(|| async { "<html>Sign in</html>" }))
+            .route("/api/empty", get(|| async { StatusCode::NO_CONTENT })),
+    )
+    .await;
+    let client = sign_in(&server, Arc::new(MemoryVault::default())).await;
+    for path in ["/api/portal", "/api/empty"] {
+        assert_eq!(
+            client.api_request(Method::GET, path.into(), None).await,
+            Err(AppError::Offline)
+        );
+    }
+}
+
+fn api_error_message(message: String) -> impl IntoResponse {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "code": 400, "status": false, "error": [{"code": "weak_password", "message": message}],
+        })),
+    )
+}
+
+#[tokio::test]
+async fn authkit_symbol_message_and_email_are_preserved() {
+    const MESSAGE: &str = "password must contain at least 1 symbol (!@#$%^&*...)";
+    let server = serve(
+        Router::new()
+            .route(
+                LOGIN,
+                post(|| async { api_error_message(MESSAGE.to_owned()) }),
+            )
+            .route(
+                FORGOT,
+                post(|| async { api_error_message(format!("Request for {EMAIL}")) }),
+            ),
+    )
+    .await;
+    let client = Client::new(server.0.clone(), Arc::new(MemoryVault::default())).unwrap();
+    let login = client
+        .login(EMAIL.into(), PASSWORD.into())
+        .await
+        .unwrap_err();
+    let forgot = client.forgot_password(EMAIL.into()).await.unwrap_err();
+    for (err, message) in [
+        (login, MESSAGE.to_owned()),
+        (forgot, format!("Request for {EMAIL}")),
+    ] {
+        let AppError::Api { errors, .. } = err else {
+            panic!("expected API error")
+        };
+        assert_eq!(errors[0].message, message);
+    }
+}
+
+#[tokio::test]
+async fn error_output_redacts_each_credential_used_in_the_request() {
+    let server = serve(
+        Router::new()
+            .route(
+                LOGIN,
+                post(|Json(body): Json<Value>| async move {
+                    if body["password"] == PASSWORD {
+                        session_reply(OLD_ACCESS, OLD_REFRESH).into_response()
+                    } else {
+                        api_error_message(format!(
+                            "Rejected value {}",
+                            body["password"].as_str().unwrap()
+                        ))
+                        .into_response()
+                    }
+                }),
+            )
+            .route(
+                MONITORS,
+                get(|| async { api_error_message(format!("Rejected value {OLD_ACCESS}")) }),
+            )
+            .route(
+                ROTATE,
+                post(|| async { api_error_message(format!("Rejected value {OLD_REFRESH}")) }),
+            ),
+    )
+    .await;
+    let vault = Arc::new(MemoryVault::default());
+    let client = sign_in(&server, vault.clone()).await;
+    let other = Client::new(server.0.clone(), vault).unwrap();
+    let rejected_password = "rejected-pass-45";
+    let errors = [
+        (
+            client
+                .login(EMAIL.into(), rejected_password.into())
+                .await
+                .unwrap_err(),
+            rejected_password,
+        ),
+        (get_monitors(&client).await.unwrap_err(), OLD_ACCESS),
+        (other.session_state().await.unwrap_err(), OLD_REFRESH),
+    ];
+    for (error, credential) in errors {
+        assert!(!serde_json::to_string(&error).unwrap().contains(credential));
+        assert!(!format!("{error:?}").contains(credential));
+    }
 }

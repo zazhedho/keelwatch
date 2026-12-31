@@ -8,11 +8,18 @@ mod vault;
 #[cfg(test)]
 mod tests;
 
-use std::{process::ExitCode, sync::Arc};
+use std::{
+    fs::{self, File, TryLockError},
+    io,
+    path::Path,
+    process::ExitCode,
+    sync::Arc,
+};
 
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::State;
+use tauri::{Manager, State};
 use url::Url;
 
 use client::{Client, SessionState};
@@ -79,18 +86,11 @@ async fn api_request(
 }
 
 fn main() -> ExitCode {
-    let client = Url::parse(API_URL)
-        .map_err(|_| AppError::Internal)
-        .and_then(|base| {
-            let account = base.origin().ascii_serialization();
-            Client::new(base, Arc::new(KeyringVault(account)))
-        });
-    let Ok(client) = client else {
+    let Ok(base) = Url::parse(API_URL) else {
         eprintln!("Klien API Keelwatch gagal dimulai.");
         return ExitCode::FAILURE;
     };
-    let result = tauri::Builder::default()
-        .manage(client)
+    let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             session_state,
             login,
@@ -100,10 +100,54 @@ fn main() -> ExitCode {
             invite_user,
             api_request
         ])
-        .run(tauri::generate_context!());
-    if result.is_err() {
+        .build(tauri::generate_context!());
+    let Ok(app) = app else {
         eprintln!("Aplikasi Keelwatch gagal dimulai.");
         return ExitCode::FAILURE;
-    }
+    };
+    let Ok(local_data) = app.path().app_local_data_dir() else {
+        eprintln!("Folder data lokal Keelwatch tidak tersedia.");
+        return ExitCode::FAILURE;
+    };
+    let origin = base.origin().ascii_serialization();
+    let _instance_lock = match acquire_instance_lock(&local_data, &origin) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("Keelwatch sudah berjalan untuk server ini.");
+            return ExitCode::FAILURE;
+        }
+        Err(_) => {
+            eprintln!("Keelwatch gagal mengunci sesi untuk server ini.");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Ok(client) = Client::new(base, Arc::new(KeyringVault(origin))) else {
+        eprintln!("Klien API Keelwatch gagal dimulai.");
+        return ExitCode::FAILURE;
+    };
+    app.manage(client);
+    app.run(|_, _| {});
     ExitCode::SUCCESS
+}
+
+fn acquire_instance_lock(local_data: &Path, origin: &str) -> io::Result<Option<File>> {
+    let name = utf8_percent_encode(origin, NON_ALPHANUMERIC).to_string();
+    let mut path = local_data.join("instances");
+    // Keep each component below the filesystem limit even for long encoded origins.
+    for start in (0..name.len()).step_by(120) {
+        path.push(&name[start..(start + 120).min(name.len())]);
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }

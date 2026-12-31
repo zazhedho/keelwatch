@@ -68,8 +68,11 @@ impl Http {
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never());
-        #[cfg(test)]
-        let builder = builder.no_proxy();
+        let builder = if uses_system_proxy(&base) {
+            builder
+        } else {
+            builder.no_proxy()
+        };
         let client = builder.build().map_err(|_| AppError::Internal)?;
         Ok(Self { client, base })
     }
@@ -156,7 +159,7 @@ impl Http {
             bytes.extend_from_slice(&chunk);
         }
         if status.is_success() {
-            return serde_json::from_slice(&bytes).map_err(|_| AppError::Internal);
+            return serde_json::from_slice(&bytes).map_err(|_| AppError::Offline);
         }
         let mut envelope: ErrorEnvelope =
             serde_json::from_slice(&bytes).map_err(|_| AppError::Offline)?;
@@ -165,14 +168,10 @@ impl Http {
         }
         for error in &mut envelope.errors {
             let sensitive = |value: &str| {
-                value.contains('@')
-                    || value.contains("://")
-                    || access
-                        .into_iter()
-                        .chain(secrets.iter().copied())
-                        .any(|secret| {
-                            value == secret || (secret.len() >= 8 && value.contains(secret))
-                        })
+                access
+                    .into_iter()
+                    .chain(secrets.iter().copied())
+                    .any(|secret| value == secret || (secret.len() >= 8 && value.contains(secret)))
             };
             if error.field.as_deref().is_some_and(sensitive) {
                 error.field = None;
@@ -197,4 +196,8 @@ fn limit_error(status: StatusCode) -> AppError {
     } else {
         AppError::Offline
     }
+}
+
+pub(crate) fn uses_system_proxy(base: &Url) -> bool {
+    base.scheme() == "https"
 }
