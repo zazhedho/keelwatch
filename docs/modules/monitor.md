@@ -1,5 +1,3 @@
-# Monitor probing
-
 # Monitors
 
 A monitor checks one URL on a server owned by the signed-in account. Every operation uses that account as `owner_id`,
@@ -59,4 +57,20 @@ Connectivity checks probe two public URLs concurrently with five-second deadline
 either URL means online. A mutex shares both positive and negative results for ten seconds, including
 concurrent callers. Relaxed address policies exist only in unit tests.
 
-The scheduler, worker, alert delivery, and email are handled in later stages.
+## Scheduling and incidents
+
+`PgScheduleRepository` claims due monitors with PostgreSQL row locks. Each claim advances the next check to
+60 seconds after the claim. Concurrent claimers skip locked monitors. After downtime, an overdue monitor
+is claimed once and starts a new 60-second interval. Paused monitors and monitors whose owners have been
+deleted are skipped.
+
+Results are recorded if the monitor still exists, is unpaused, and its revision matches the claim. Changing
+the URL or expected status, pausing, or resuming invalidates earlier claims. Each accepted result stores a
+check and updates the last check time and latency. Unknown results keep the current state and failure streak.
+
+Two consecutive failures put a monitor in the down state and open an incident dated to the first failure.
+One success recovers a down monitor and closes its incident. A check, its state update, and any incident
+and alert changes commit together. New alerts become eligible after 60 seconds. The repository can delete
+checks older than 30 days in bounded batches.
+
+The worker loop and alert delivery are handled in later stages.

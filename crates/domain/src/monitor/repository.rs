@@ -1,10 +1,12 @@
 use async_trait::async_trait;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::shared::{Page, PageRequest};
 
 use super::{
-    Check, Incident, Monitor, MonitorError, MonitorQuery, Uptime, ValidMonitor, ValidMonitorUpdate,
+    Check, CheckResult, Incident, Monitor, MonitorError, MonitorQuery, Uptime, ValidMonitor,
+    ValidMonitorUpdate,
 };
 
 #[async_trait]
@@ -38,4 +40,27 @@ pub trait MonitorRepository: Send + Sync {
         id: Uuid,
         page: PageRequest,
     ) -> Result<Page<Incident>, MonitorError>;
+}
+
+pub struct DueCheck {
+    pub monitor_id: Uuid,
+    pub revision: i64,
+    pub url: String,
+    pub expected_status: Option<u16>,
+}
+
+#[async_trait]
+pub trait ScheduleRepository: Send + Sync {
+    async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError>;
+
+    /// False when the monitor changed, was paused or was deleted meanwhile.
+    async fn record(
+        &self,
+        due: &DueCheck,
+        checked_at: OffsetDateTime,
+        result: &CheckResult,
+    ) -> Result<bool, MonitorError>;
+
+    /// Deletes at most `limit` checks older than 30 days and returns how many.
+    async fn prune(&self, limit: i64) -> Result<u64, MonitorError>;
 }

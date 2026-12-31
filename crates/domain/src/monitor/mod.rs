@@ -3,6 +3,7 @@ mod error;
 mod prober;
 mod repository;
 mod service;
+mod state;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
@@ -13,7 +14,8 @@ pub use entity::{
 };
 pub use error::MonitorError;
 pub use prober::{Connectivity, Prober};
-pub use repository::MonitorRepository;
+pub use repository::{DueCheck, MonitorRepository, ScheduleRepository};
 pub use service::MonitorService;
+pub use state::{Change, Progress, advance};
 
 pub const MAX_MONITORS: i64 = 50;

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE monitors SET state = $2, consecutive_failures = $3, first_failure_at = $4,\n                     last_checked_at = $5, last_latency_ms = $6\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "428ff975728078ca78cc48a5679476c32ee7bd0c4b6188fd14072b676a217f95"
+}

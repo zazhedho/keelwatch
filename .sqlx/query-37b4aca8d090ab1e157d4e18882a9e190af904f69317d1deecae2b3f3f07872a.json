@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE monitors SET next_check_at = next_check_at - interval '60 seconds' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "37b4aca8d090ab1e157d4e18882a9e190af904f69317d1deecae2b3f3f07872a"
+}

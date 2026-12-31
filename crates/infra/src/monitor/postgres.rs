@@ -562,7 +562,7 @@ fn parse_error_kind(value: Option<&str>) -> Result<ErrorKind, MonitorError> {
     }
 }
 
-fn invalid_monitor_data() -> MonitorError {
+pub(super) fn invalid_monitor_data() -> MonitorError {
     MonitorError::Repository(std::io::Error::other("invalid monitor data").into())
 }
 
@@ -579,7 +579,7 @@ fn monitor_error(error: sqlx::Error) -> MonitorError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use domain::monitor::{
@@ -610,7 +610,7 @@ mod tests {
         .unwrap()
     }
 
-    fn valid_update(
+    pub(in crate::monitor) fn valid_update(
         name: &str,
         url: &str,
         expected_status: Option<u16>,
@@ -624,7 +624,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn insert_user(pool: &PgPool) -> Uuid {
+    pub(in crate::monitor) async fn insert_user(pool: &PgPool) -> Uuid {
         let id = Uuid::now_v7();
         let email = format!("{}@example.test", Uuid::new_v4());
         sqlx::query!(
@@ -640,7 +640,7 @@ mod tests {
         id
     }
 
-    async fn insert_machine(pool: &PgPool, owner: Uuid) -> Uuid {
+    pub(in crate::monitor) async fn insert_machine(pool: &PgPool, owner: Uuid) -> Uuid {
         let id = Uuid::now_v7();
         sqlx::query!(
             "INSERT INTO machines (id, owner_id, name, note)
@@ -654,7 +654,7 @@ mod tests {
         id
     }
 
-    async fn insert_monitor(
+    pub(in crate::monitor) async fn insert_monitor(
         repository: &PgMonitorRepository,
         owner: Uuid,
         machine_id: Uuid,
@@ -672,7 +672,7 @@ mod tests {
             .unwrap()
     }
 
-    fn postgres_timestamp() -> OffsetDateTime {
+    pub(in crate::monitor) fn postgres_timestamp() -> OffsetDateTime {
         let now = OffsetDateTime::now_utc();
         now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
             .unwrap()

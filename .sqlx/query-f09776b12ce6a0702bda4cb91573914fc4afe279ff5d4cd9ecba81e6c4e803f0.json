@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE monitors SET next_check_at = now() + interval '60 seconds'\n             WHERE id IN (\n                 SELECT monitors.id FROM monitors\n                 JOIN users ON users.id = monitors.owner_id\n                 WHERE monitors.next_check_at <= now() AND NOT monitors.paused\n                   AND users.deleted_at IS NULL\n                 ORDER BY monitors.next_check_at\n                 LIMIT $1 FOR UPDATE OF monitors SKIP LOCKED\n             )\n             RETURNING id, revision, url, expected_status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expected_status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "expected_status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f09776b12ce6a0702bda4cb91573914fc4afe279ff5d4cd9ecba81e6c4e803f0"
+}
