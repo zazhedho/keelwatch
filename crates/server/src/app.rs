@@ -8,8 +8,10 @@ use api::{HttpOptions, Readiness, Services};
 use async_trait::async_trait;
 use authkit::{Config as AuthConfig, Kit, Mailer, SmtpMailer, SmtpOptions};
 use domain::machine::MachineService;
+use domain::monitor::MonitorService;
 use infra::database::{self, PgPool};
 use infra::machine::PgMachineRepository;
+use infra::monitor::{HttpProber, PgMonitorRepository};
 use infra::redis::{self, ConnectionManager};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -59,6 +61,7 @@ impl App {
         }
         let services = Services {
             machine: machine_service(&pool),
+            monitor: monitor_service(&pool)?,
         };
         let kit = make_kit(config.auth, config.smtp, &pool, redis)?;
         Ok(Self {
@@ -116,6 +119,15 @@ fn machine_service(pool: &PgPool) -> Arc<MachineService> {
     Arc::new(MachineService::new(Arc::new(PgMachineRepository::new(
         pool.clone(),
     ))))
+}
+
+fn monitor_service(pool: &PgPool) -> anyhow::Result<Arc<MonitorService>> {
+    let prober =
+        HttpProber::new().map_err(|_| anyhow::anyhow!("cannot configure monitor HTTP prober"))?;
+    Ok(Arc::new(MonitorService::new(
+        Arc::new(PgMonitorRepository::new(pool.clone())),
+        Arc::new(prober),
+    )))
 }
 
 pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
@@ -300,6 +312,17 @@ mod tests {
         format!("/api/machines/{}", body["data"]["id"].as_str().unwrap())
     }
 
+    async fn create_monitor(address: SocketAddr, token: &str, machine: &str, name: &str) -> String {
+        let machine_id = machine.rsplit('/').next().unwrap();
+        let body = format!(
+            r#"{{"machine_id":"{machine_id}","name":"{name}","url":"https://example.test/","expected_status":null}}"#
+        );
+        let response = send_with_token(address, "POST", "/api/monitors", &body, Some(token)).await;
+        assert_eq!(response.split(' ').nth(1), Some("201"));
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        format!("/api/monitors/{}", body["data"]["id"].as_str().unwrap())
+    }
+
     async fn status(address: SocketAddr, method: &str, path: &str, body: &str) -> u16 {
         let response = send(address, method, path, body).await;
         response.split(' ').nth(1).unwrap().parse().unwrap()
@@ -471,6 +494,7 @@ mod tests {
         };
         let services = Services {
             machine: machine_service(&pool),
+            monitor: monitor_service(&pool).unwrap(),
         };
         let router = api::router(services, &kit, &config.http, Arc::new(readiness));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -563,6 +587,79 @@ mod tests {
                 .nth(1),
             Some("200")
         );
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn users_cannot_reach_each_others_monitors(pool: PgPool) {
+        let mut config = config(&pool);
+        config.auth.registration = authkit::Registration::Open;
+        let running = start(config).await;
+        let (admin_email, admin_password) = create_admin(&running).await;
+        let admin_token = login(running.address, &admin_email, &admin_password).await;
+
+        let email = format!("user-{}@example.test", uuid::Uuid::new_v4());
+        let password = random_password();
+        let registration =
+            format!(r#"{{"name":"Test User","email":"{email}","password":"{password}"}}"#);
+        let registered = send(running.address, "POST", "/api/auth/register", &registration).await;
+        assert_eq!(registered.split(' ').nth(1), Some("201"));
+        let user_token = login(running.address, &email, &password).await;
+
+        let admin_machine = create_machine(running.address, &admin_token, "Admin machine").await;
+        let user_machine = create_machine(running.address, &user_token, "User machine").await;
+        let admin_monitor = create_monitor(
+            running.address,
+            &admin_token,
+            &admin_machine,
+            "Admin monitor",
+        )
+        .await;
+        let user_monitor =
+            create_monitor(running.address, &user_token, &user_machine, "User monitor").await;
+        let update =
+            r#"{"name":"Changed monitor","url":"https://example.test/","expected_status":null}"#;
+
+        for (token, path) in [(&admin_token, &user_monitor), (&user_token, &admin_monitor)] {
+            let id = path.rsplit('/').next().unwrap();
+            let routes = [
+                ("GET", path.as_str(), ""),
+                ("PUT", path.as_str(), update),
+                ("DELETE", path.as_str(), ""),
+                ("POST", &format!("{path}/pause"), ""),
+                ("POST", &format!("{path}/resume"), ""),
+                ("GET", &format!("{path}/checks"), ""),
+                ("GET", &format!("{path}/incidents"), ""),
+            ];
+            for (method, route, body) in routes {
+                let response =
+                    send_with_token(running.address, method, route, body, Some(token)).await;
+                assert_eq!(
+                    response.split(' ').nth(1),
+                    Some("404"),
+                    "{method} monitor {id}"
+                );
+            }
+        }
+
+        let admin_machine_id = admin_machine.rsplit('/').next().unwrap();
+        let user_machine_id = user_machine.rsplit('/').next().unwrap();
+        for (token, foreign_machine_id) in [
+            (&admin_token, user_machine_id),
+            (&user_token, admin_machine_id),
+        ] {
+            let body = format!(
+                r#"{{"machine_id":"{foreign_machine_id}","name":"Foreign monitor","url":"https://example.test/"}}"#
+            );
+            let response =
+                send_with_token(running.address, "POST", "/api/monitors", &body, Some(token)).await;
+            assert_eq!(response.split(' ').nth(1), Some("404"));
+            let response_body: Value =
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(response_body["error"][0]["message"], "Server not found");
+        }
+
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
     }

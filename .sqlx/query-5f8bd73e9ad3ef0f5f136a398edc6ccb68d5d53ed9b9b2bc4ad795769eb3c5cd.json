@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, note,\n                    0::bigint AS \"up!\", 0::bigint AS \"down!\",\n                    0::bigint AS \"pending!\", 0::bigint AS \"paused!\",\n                    created_at, updated_at\n             FROM machines\n             WHERE owner_id = $1 AND id = $2",
+  "query": "SELECT machine.id, machine.name, machine.note,\n                    count(monitor.id) FILTER (\n                        WHERE NOT monitor.paused AND monitor.state = 'up'\n                    ) AS \"up!\",\n                    count(monitor.id) FILTER (\n                        WHERE NOT monitor.paused AND monitor.state = 'down'\n                    ) AS \"down!\",\n                    count(monitor.id) FILTER (\n                        WHERE NOT monitor.paused AND monitor.state = 'pending'\n                    ) AS \"pending!\",\n                    count(monitor.id) FILTER (WHERE monitor.paused) AS \"paused!\",\n                    machine.created_at, machine.updated_at\n             FROM machines AS machine\n             LEFT JOIN monitors AS monitor\n               ON monitor.machine_id = machine.id AND monitor.owner_id = machine.owner_id\n             WHERE machine.owner_id = $1\n             GROUP BY machine.id\n             ORDER BY machine.name, machine.id\n             LIMIT $2 OFFSET $3",
   "describe": {
     "columns": [
       {
@@ -86,7 +86,8 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -101,5 +102,5 @@
       false
     ]
   },
-  "hash": "417ceb6dc9f78e88df570ace6c2d8ea1107e0e02ce53256bc2445658b79e9a3d"
+  "hash": "5f8bd73e9ad3ef0f5f136a398edc6ccb68d5d53ed9b9b2bc4ad795769eb3c5cd"
 }

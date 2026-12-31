@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO machines (id, owner_id, name, note)\n             VALUES ($1, $2, 'machine', '')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a1d96851cc4b4f4a486e5a6f02ce554be8d2086cd09237ae21567ad8d505f21"
+}

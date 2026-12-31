@@ -19,8 +19,8 @@ from a superadmin. A different account receives `404` for a machine it does not 
 | `note` | 0–500 characters; no NUL characters |
 
 Each account can create at most 20 machines. The 21st create returns `409` with code `limit_reached` and message
-`You can have at most 20 servers`. Lists are ordered by name, then id. Monitor counts currently return zero until the
-monitor module is added.
+`You can have at most 20 servers`. Lists are ordered by name, then id. Monitor counts include active up, down, and
+pending monitors; paused monitors count only under `paused`.
 
 ```bash
 curl -sS localhost:8090/api/machines -H 'content-type: application/json' \

@@ -97,12 +97,23 @@ impl MachineRepository for PgMachineRepository {
     async fn find(&self, owner: Uuid, id: Uuid) -> Result<Machine, MachineError> {
         sqlx::query_as!(
             MachineRow,
-            "SELECT id, name, note,
-                    0::bigint AS \"up!\", 0::bigint AS \"down!\",
-                    0::bigint AS \"pending!\", 0::bigint AS \"paused!\",
-                    created_at, updated_at
-             FROM machines
-             WHERE owner_id = $1 AND id = $2",
+            "SELECT machine.id, machine.name, machine.note,
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'up'
+                    ) AS \"up!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'down'
+                    ) AS \"down!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'pending'
+                    ) AS \"pending!\",
+                    count(monitor.id) FILTER (WHERE monitor.paused) AS \"paused!\",
+                    machine.created_at, machine.updated_at
+             FROM machines AS machine
+             LEFT JOIN monitors AS monitor
+               ON monitor.machine_id = machine.id AND monitor.owner_id = machine.owner_id
+             WHERE machine.owner_id = $1 AND machine.id = $2
+             GROUP BY machine.id",
             owner,
             id,
         )
@@ -115,13 +126,24 @@ impl MachineRepository for PgMachineRepository {
     async fn list(&self, owner: Uuid, page: PageRequest) -> Result<Page<Machine>, MachineError> {
         let items = sqlx::query_as!(
             MachineRow,
-            "SELECT id, name, note,
-                    0::bigint AS \"up!\", 0::bigint AS \"down!\",
-                    0::bigint AS \"pending!\", 0::bigint AS \"paused!\",
-                    created_at, updated_at
-             FROM machines
-             WHERE owner_id = $1
-             ORDER BY name, id
+            "SELECT machine.id, machine.name, machine.note,
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'up'
+                    ) AS \"up!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'down'
+                    ) AS \"down!\",
+                    count(monitor.id) FILTER (
+                        WHERE NOT monitor.paused AND monitor.state = 'pending'
+                    ) AS \"pending!\",
+                    count(monitor.id) FILTER (WHERE monitor.paused) AS \"paused!\",
+                    machine.created_at, machine.updated_at
+             FROM machines AS machine
+             LEFT JOIN monitors AS monitor
+               ON monitor.machine_id = machine.id AND monitor.owner_id = machine.owner_id
+             WHERE machine.owner_id = $1
+             GROUP BY machine.id
+             ORDER BY machine.name, machine.id
              LIMIT $2 OFFSET $3",
             owner,
             page.limit(),
@@ -150,24 +172,22 @@ impl MachineRepository for PgMachineRepository {
         id: Uuid,
         machine: &ValidMachine,
     ) -> Result<Machine, MachineError> {
-        sqlx::query_as!(
-            MachineRow,
+        let result = sqlx::query!(
             "UPDATE machines
              SET name = $3, note = $4, updated_at = now()
-             WHERE owner_id = $1 AND id = $2
-             RETURNING id, name, note,
-                       0::bigint AS \"up!\", 0::bigint AS \"down!\",
-                       0::bigint AS \"pending!\", 0::bigint AS \"paused!\",
-                       created_at, updated_at",
+             WHERE owner_id = $1 AND id = $2",
             owner,
             id,
             machine.name(),
             machine.note(),
         )
-        .fetch_one(&self.pool)
+        .execute(&self.pool)
         .await
-        .map(Into::into)
-        .map_err(machine_error)
+        .map_err(machine_error)?;
+        if result.rows_affected() == 0 {
+            return Err(MachineError::NotFound);
+        }
+        self.find(owner, id).await
     }
 
     async fn delete(&self, owner: Uuid, id: Uuid) -> Result<(), MachineError> {
@@ -324,6 +344,61 @@ mod tests {
             .unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].name, "owned");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn monitor_counts_include_real_states_and_count_paused_only_as_paused(pool: PgPool) {
+        migrate_for_test(&pool).await;
+        let owner = insert_user(&pool).await;
+        let repository = PgMachineRepository::new(pool.clone());
+        let machine = repository
+            .insert(owner, Uuid::now_v7(), &valid("machine"))
+            .await
+            .unwrap();
+
+        for (state, paused) in [
+            ("up", false),
+            ("down", false),
+            ("pending", false),
+            ("down", true),
+        ] {
+            sqlx::query!(
+                "INSERT INTO monitors (id, owner_id, machine_id, name, url, state, paused)
+                 VALUES ($1, $2, $3, 'monitor', 'https://example.test/', $4, $5)",
+                Uuid::now_v7(),
+                owner,
+                machine.id,
+                state,
+                paused,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        for found in [
+            repository.find(owner, machine.id).await.unwrap(),
+            repository
+                .list(owner, PageRequest::new(1, 20).unwrap())
+                .await
+                .unwrap()
+                .items[0]
+                .clone(),
+            repository
+                .update(owner, machine.id, &valid("renamed"))
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(
+                (
+                    found.monitors.up,
+                    found.monitors.down,
+                    found.monitors.pending,
+                    found.monitors.paused
+                ),
+                (1, 1, 1, 1)
+            );
+        }
     }
 
     #[sqlx::test(migrations = false)]

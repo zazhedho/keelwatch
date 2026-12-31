@@ -1,0 +1,182 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT monitor.id, monitor.machine_id, monitor.name, monitor.url,\n                      monitor.expected_status, monitor.paused, monitor.state,\n                      incident.started_at AS \"down_since?\", monitor.last_checked_at,\n                      monitor.last_latency_ms, uptime.uptime_24h, uptime.uptime_week,\n                      uptime.uptime_month, monitor.created_at, monitor.updated_at\n               FROM monitors AS monitor\n               LEFT JOIN LATERAL (\n                   SELECT started_at FROM incidents\n                   WHERE monitor_id = monitor.id AND ended_at IS NULL\n               ) AS incident ON true\n               JOIN LATERAL (\n                   SELECT\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '24 hours'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '24 hours'\n                       ), 0))::double precision AS uptime_24h,\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '7 days'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '7 days'\n                       ), 0))::double precision AS uptime_week,\n                       (100.0 * count(*) FILTER (WHERE outcome = 'up') /\n                           NULLIF(count(*) FILTER (WHERE outcome IN ('up', 'down')), 0)\n                       )::double precision AS uptime_month\n                   FROM checks\n                   WHERE monitor_id = monitor.id\n                     AND checked_at >= now() - interval '30 days'\n                     AND checked_at <= now()\n               ) AS uptime ON true\n               WHERE monitor.owner_id = $1 AND monitor.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "machine_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "expected_status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "expected_status"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "paused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "down_since?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "last_checked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_checked_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "last_latency_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_latency_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "uptime_24h",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "uptime_week",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "uptime_month",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      null,
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "496dc590e0b0d9c6fea6891e9f217e08ed2ca9975dc7f09d64690bf1c593ba9c"
+}

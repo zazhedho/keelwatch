@@ -7,6 +7,10 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use domain::machine::{MachineService, fake::FakeMachineRepository};
+use domain::monitor::{
+    MonitorService,
+    fake::{FakeMonitorRepository, FakeProber},
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -39,6 +43,10 @@ impl Readiness for Ready {
 pub(crate) fn services() -> Services {
     Services {
         machine: Arc::new(MachineService::new(Arc::new(FakeMachineRepository::new()))),
+        monitor: Arc::new(MonitorService::new(
+            Arc::new(FakeMonitorRepository::new()),
+            Arc::new(FakeProber),
+        )),
     }
 }
 

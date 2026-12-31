@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT check_row.checked_at, check_row.outcome, check_row.status_code,\n                    check_row.latency_ms, check_row.error_kind\n             FROM checks AS check_row\n             JOIN monitors AS monitor ON monitor.id = check_row.monitor_id\n             WHERE monitor.owner_id = $1 AND monitor.id = $2\n             ORDER BY check_row.checked_at DESC\n             LIMIT $3 OFFSET $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "checked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checks",
+            "name": "checked_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "outcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checks",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "status_code",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "checks",
+            "name": "status_code"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "latency_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "checks",
+            "name": "latency_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "error_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checks",
+            "name": "error_kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3a1d7e848890edadbbda0bf140b48a140109e6e514039a1e05a8203c1acd9986"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alerts (id, owner_id, incident_id, kind)\n             VALUES ($1, $2, $3, 'down')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2af48d59781bc9582e61e7e703bfb777ef2dc75106d4fd25014be1ba3683d5bc"
+}

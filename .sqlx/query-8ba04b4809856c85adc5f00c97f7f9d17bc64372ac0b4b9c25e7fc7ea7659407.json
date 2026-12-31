@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM monitors\n               WHERE owner_id = $1\n                 AND ($2::uuid IS NULL OR machine_id = $2)\n                 AND ($3::text IS NULL OR state = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8ba04b4809856c85adc5f00c97f7f9d17bc64372ac0b4b9c25e7fc7ea7659407"
+}
