@@ -9,9 +9,9 @@ export function ServiceRow({ monitor, onOpen }: { monitor: Monitor; onOpen: () =
     <article className="service-row" aria-label={`Layanan ${monitor.name}: ${statusLabel(status)}`}>
       <StatusMark status={status} />
       <button className="service-name" type="button" onClick={onOpen}>{monitor.name}</button>
-      <span className="service-duration">{status === "down" ? duration : "–"}</span>
-      <span className="service-latency">{monitor.last_latency_ms === null ? "–" : `${monitor.last_latency_ms} ms`}</span>
-      <span className="service-uptime">{formatUptime(monitor.uptime_24h)}</span>
+      <span className="service-duration" aria-label={`Mati sejak: ${status === "down" ? duration : "–"}`}>{status === "down" ? duration : "–"}</span>
+      <span className="service-latency" aria-label={`Waktu jawab: ${monitor.last_latency_ms === null ? "–" : `${monitor.last_latency_ms} ms`}`}>{monitor.last_latency_ms === null ? "–" : `${monitor.last_latency_ms} ms`}</span>
+      <span className="service-uptime" aria-label={`Hidup 24 jam: ${formatUptime(monitor.uptime_24h)}`}>{formatUptime(monitor.uptime_24h)}</span>
     </article>
   );
 }

@@ -49,6 +49,42 @@ struct MemoryVault {
     writes: AtomicUsize,
 }
 
+#[test]
+fn app_errors_and_session_states_serialize_for_tauri() {
+    assert_eq!(
+        serde_json::to_value(AppError::Offline).unwrap(),
+        json!({"kind": "Offline"})
+    );
+    assert_eq!(
+        serde_json::to_value(AppError::SignedOut).unwrap(),
+        json!({"kind": "SignedOut"})
+    );
+    assert_eq!(
+        serde_json::to_value(AppError::Api {
+            status: 429,
+            errors: vec![ApiFieldError {
+                field: None,
+                code: "too_many_requests".to_owned(),
+                message: "Too many requests".to_owned(),
+            }],
+        })
+        .unwrap(),
+        json!({"kind": "Api", "status": 429, "errors": [{"field": null, "code": "too_many_requests", "message": "Too many requests"}]})
+    );
+    assert_eq!(
+        serde_json::to_value(AppError::Internal).unwrap(),
+        json!({"kind": "Internal"})
+    );
+    assert_eq!(
+        serde_json::to_value(SessionState::SignedIn).unwrap(),
+        json!("signed_in")
+    );
+    assert_eq!(
+        serde_json::to_value(SessionState::SignedOut).unwrap(),
+        json!("signed_out")
+    );
+}
+
 impl Vault for MemoryVault {
     fn load(&self) -> Result<Option<String>, VaultError> {
         if self.read_denied.load(SeqCst) {

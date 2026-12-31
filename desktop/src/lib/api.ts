@@ -16,6 +16,10 @@ export class AppError extends Error {
   }
 }
 
+export function isNotFound(error: unknown): boolean {
+  return error instanceof AppError && error.kind === "api" && error.status === 404;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? value as Record<string, unknown> : null;
 }
@@ -24,9 +28,11 @@ export function toAppError(value: unknown): AppError {
   if (value instanceof AppError) return value;
   const error = record(value);
   if (!error) return new AppError("internal");
-  const kind = error?.kind;
-  if (kind === "offline" || kind === "signed_out" || kind === "internal") return new AppError(kind);
-  if (kind === "api" && typeof error.status === "number") {
+  const kind = error.kind;
+  if (kind === "Offline") return new AppError("offline");
+  if (kind === "SignedOut") return new AppError("signed_out");
+  if (kind === "Internal") return new AppError("internal");
+  if (kind === "Api" && typeof error.status === "number") {
     const errors = Array.isArray(error.errors) ? error.errors.flatMap((item) => {
       const detail = record(item);
       return detail && typeof detail.code === "string"
@@ -79,7 +85,7 @@ const fieldCopy: Record<string, Record<string, string>> = {
     too_long: "Alamat maksimal 2.048 karakter.",
     invalid_format: "Masukkan alamat HTTP atau HTTPS publik.",
   },
-  expected_status: { out_of_range: "Status harus antara 100 dan 599." },
+  expected_status: { out_of_range: "Status harus berupa bilangan bulat antara 100 dan 599." },
   current_password: { required: "Isi password saat ini.", invalid_format: "Password saat ini salah." },
   new_password: { required: "Isi password baru.", weak_password: "Pilih password yang lebih kuat." },
 };
@@ -89,6 +95,8 @@ const codeCopy: Record<string, string> = {
   unauthorized: "Sesi berakhir. Masuk lagi.",
   forbidden: "Anda tidak punya akses.",
   not_found: "Data tidak ditemukan.",
+  bad_request: "Permintaan tidak dapat diproses.",
+  method_not_allowed: "Permintaan tidak dapat diproses.",
   conflict: "Data sudah digunakan.",
   limit_reached: "Batas jumlah sudah tercapai.",
   invite_mail_failed: "Akun sudah ada. Email undangan belum diminta.",

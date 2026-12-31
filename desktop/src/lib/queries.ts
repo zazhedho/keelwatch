@@ -49,10 +49,11 @@ export function createQueryClient(gate: SessionGate) {
     defaultOptions: {
       queries: {
         retry: false,
+        networkMode: "always",
         refetchInterval: 30_000,
         refetchIntervalInBackground: false,
       },
-      mutations: { retry: false },
+      mutations: { retry: false, networkMode: "always" },
     },
   });
 }

@@ -25,9 +25,11 @@ describe("query defaults", () => {
   it("does not retry failures and only refreshes in a visible window", () => {
     const options = createQueryClient(new SessionGate()).getDefaultOptions();
     expect(options.queries?.retry).toBe(false);
+    expect(options.queries?.networkMode).toBe("always");
     expect(options.queries?.refetchInterval).toBe(30_000);
     expect(options.queries?.refetchIntervalInBackground).toBe(false);
     expect(options.mutations?.retry).toBe(false);
+    expect(options.mutations?.networkMode).toBe("always");
   });
 
   it("reads every page and stops when pagination ends", async () => {
@@ -36,8 +38,16 @@ describe("query defaults", () => {
       const args = (payload ?? {}) as Record<string, unknown>;
       calls.push(String(args.path));
       return {
+        log_id: "00000000-0000-4000-8000-000000000000",
+        code: 200,
+        status: true,
+        message: "success",
+        total_data: 101,
+        total_pages: 2,
         current_page: args.path === "/api/users?page=1&limit=100" ? 1 : 2,
         next_page: args.path === "/api/users?page=1&limit=100",
+        prev_page: args.path === "/api/users?page=2&limit=100",
+        limit: 100,
         data: [args.path === "/api/users?page=1&limit=100" ? "first" : "second"],
       };
     });
@@ -49,7 +59,19 @@ describe("query defaults", () => {
     let calls = 0;
     mockIPC(() => {
       calls += 1;
-      return { current_page: calls, next_page: true, data: [] };
+      return {
+        log_id: "00000000-0000-4000-8000-000000000000",
+        code: 200,
+        status: true,
+        message: "success",
+        total_data: 10_001,
+        total_pages: 101,
+        current_page: calls,
+        next_page: true,
+        prev_page: calls > 1,
+        limit: 100,
+        data: [],
+      };
     });
     await expect(getAll<string>(new SessionGate(), "/api/users")).rejects.toMatchObject({ kind: "internal" });
     expect(calls).toBe(100);

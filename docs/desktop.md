@@ -5,10 +5,16 @@ React calls Tauri commands. Rust holds the access token in memory and keeps the 
 system's credential store, scoped to the API origin. A lock in the app's local data directory allows one running
 instance per origin. Desktop development and checks target macOS on Apple Silicon.
 
-The React app includes sign-in, a server and service overview, server and service details, permission-gated user
-invites, and account password and session controls. Monitoring data refreshes every 30 seconds while the window is
-visible. Server and service state stays visible when a refresh is offline, with its last update time. User lists and
-server lists load all pages; service checks and incidents load more pages on request.
+The React app includes sign-in, a server and service overview, server and service details, user invites, and account
+password and session controls. Monitoring data refreshes every 30 seconds while the window is visible. A failed refresh
+keeps the last data visible and shows when it was last updated; an initial load failure offers a retry. Losing network
+access does not clear the session. User lists and server lists load all pages; service checks and incidents load more
+pages on request.
+
+Users with `users:list` or `users:create` can open Pengguna; superadmins can open it by role. Invitations can be
+resent from Pengguna. Role changes and user deletion are not available in this stage. Account lets a user change their
+password, end one session or all other sessions, and sign out. If the saved session cannot be read, the app offers a
+retry and a way to sign in.
 
 Sign-out clears local credentials before attempting server revocation, which has a five-second deadline.
 Signing in requires saving the refresh token to the credential store.

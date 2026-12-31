@@ -20,13 +20,14 @@ export function Login({ gate, onAuthenticated, startupOffline = false }: { gate:
   const reset = useMutation({
     mutationFn: () => gate.run(() => api.forgotPassword(email)),
   });
+  const busy = login.isPending || reset.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
     if (forgot) reset.mutate();
     else login.mutate();
   };
   const error = forgot ? formError(reset.error) : formError(login.error);
-  const busy = forgot ? reset.isPending : login.isPending;
 
   return (
     <main className="login-screen">
@@ -41,7 +42,7 @@ export function Login({ gate, onAuthenticated, startupOffline = false }: { gate:
           {reset.isSuccess && <Notice tone="info">Jika email terdaftar, tautan atur password akan dikirim.</Notice>}
           <button className="button button--primary" type="submit" disabled={busy}>{busy ? "Memeriksa…" : forgot ? "Kirim tautan" : "Masuk"}</button>
         </form>
-        <button className="text-button" type="button" onClick={() => { setForgot((value) => !value); login.reset(); reset.reset(); }}>
+        <button className="text-button" type="button" disabled={busy} onClick={() => { setForgot((value) => !value); login.reset(); reset.reset(); }}>
           {forgot ? "Kembali masuk" : "Lupa password"}
         </button>
       </section>
