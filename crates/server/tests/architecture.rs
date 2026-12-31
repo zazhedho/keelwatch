@@ -231,11 +231,11 @@ fn foreign_modules_detects_imports() {
     }
     for source in [
         "use crate::order::X;",
-        "let item = 1;",
+        "let machine = 1;",
         "// machine::x",
-        "by_item::x();",
-        "use crate::order::by_item;\nlet x = f(a, item);",
-        "use axum::routing::{get, item};",
+        "by_machine::x();",
+        "use crate::order::by_machine;\nlet x = f(a, machine);",
+        "use axum::routing::{get, machine};",
     ] {
         assert!(found(source).is_empty(), "{source}");
     }

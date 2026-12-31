@@ -259,6 +259,51 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn owner_can_update_and_delete_a_machine(pool: PgPool) {
+        migrate_for_test(&pool).await;
+        let owner = insert_user(&pool).await;
+        let repository = PgMachineRepository::new(pool);
+        let created = repository
+            .insert(
+                owner,
+                Uuid::now_v7(),
+                &MachineInput {
+                    name: "before".to_owned(),
+                    note: "old note".to_owned(),
+                }
+                .validate()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        repository
+            .update(
+                owner,
+                created.id,
+                &MachineInput {
+                    name: "after".to_owned(),
+                    note: "new note".to_owned(),
+                }
+                .validate()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let updated = repository.find(owner, created.id).await.unwrap();
+        assert_eq!(updated.name, "after");
+        assert_eq!(updated.note, "new note");
+        assert_eq!(updated.created_at, created.created_at);
+        assert!(updated.updated_at > created.updated_at);
+
+        repository.delete(owner, created.id).await.unwrap();
+        assert!(matches!(
+            repository.find(owner, created.id).await,
+            Err(MachineError::NotFound)
+        ));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn list_contains_only_own_machines(pool: PgPool) {
         migrate_for_test(&pool).await;
         let owner = insert_user(&pool).await;
