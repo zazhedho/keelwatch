@@ -138,7 +138,7 @@ export function Monitor({
         <h2 id="checks-title">Hasil cek</h2>
         {checks.isError && !checks.data && <><Notice>{formError(checks.error) ?? "Hasil cek tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void checks.refetch()}>Coba lagi</button></>}
         {checks.error && checks.data && <DataTimestamp updatedAt={checks.dataUpdatedAt} error={checks.error} />}
-        {checkRows.length === 0 && !checks.isPending && <p className="empty-inline">Belum ada hasil cek.</p>}
+        {checks.data && checkRows.length === 0 && <p className="empty-inline">Belum ada hasil cek.</p>}
         {checkRows.length > 0 && <div className="history-list">{checkRows.map((check) => <article className="history-row" key={check.checked_at}>
           <StatusMark status={check.outcome === "up" ? "up" : check.outcome === "down" ? "down" : "unknown"} />
           <span>{formatDateTime(check.checked_at)}</span><span>{check.latency_ms === null ? "–" : `${check.latency_ms} ms`}</span><span>{check.status_code ?? "–"}</span>{check.outcome !== "up" && <span>{reason(check.error_kind)}</span>}
@@ -149,7 +149,7 @@ export function Monitor({
         <h2 id="incidents-title">Riwayat gangguan</h2>
         {incidents.isError && !incidents.data && <><Notice>{formError(incidents.error) ?? "Riwayat gangguan tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void incidents.refetch()}>Coba lagi</button></>}
         {incidents.error && incidents.data && <DataTimestamp updatedAt={incidents.dataUpdatedAt} error={incidents.error} />}
-        {incidentRows.length === 0 && !incidents.isPending && <p className="empty-inline">Belum ada gangguan.</p>}
+        {incidents.data && incidentRows.length === 0 && <p className="empty-inline">Belum ada gangguan.</p>}
         {incidentRows.length > 0 && <div className="history-list">{incidentRows.map((incident) => <article className="history-row" key={incident.id}>
           {incident.ended_at ? <span className="status status--up"><span aria-hidden="true">✓</span> Selesai</span> : <StatusMark status="down" />}<span>{formatDateTime(incident.started_at)}{incident.ended_at ? ` – ${formatDateTime(incident.ended_at)}` : " – masih berlangsung"}</span><span>{reason(incident.error_kind)}</span><span>{incident.status_code ?? "–"}</span>
         </article>)}</div>}

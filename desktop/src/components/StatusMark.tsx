@@ -23,10 +23,6 @@ export function StatusMark({ status }: { status: ServiceStatus }) {
   return <span className={`status status--${status}`}><span aria-hidden="true">{item.mark}</span> {item.label}</span>;
 }
 
-export function statusLabel(status: ServiceStatus) {
-  return statusText[status].label;
-}
-
 export function sortMonitors(monitors: Monitor[]): Monitor[] {
   return [...monitors].sort((a, b) => {
     const status = serviceStatus(a.paused, a.state, a.last_checked_at);

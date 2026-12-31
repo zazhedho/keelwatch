@@ -5,7 +5,7 @@ import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
 import { Notice } from "../components/Notice";
-import { ServiceRow } from "../components/ServiceRow";
+import { ServiceList } from "../components/ServiceList";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { getAll, getData, SessionGate } from "../lib/queries";
 import type { Machine as MachineRecord, Monitor } from "../lib/types";
@@ -77,7 +77,8 @@ export function Machine({
         <div className="section-heading"><h2 id="machine-services-title">Layanan</h2><button className="button button--small" type="button" onClick={() => onAddMonitor(id)}>Tambah layanan</button></div>
         {monitors.isError && !monitors.data && <><Notice>{formError(monitors.error) ?? "Layanan tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void monitors.refetch()}>Coba lagi</button></>}
         {monitors.error && monitors.data && <DataTimestamp updatedAt={monitors.dataUpdatedAt} error={monitors.error} />}
-        {services.length ? <div className="service-list">{services.map((item) => <ServiceRow key={item.id} monitor={item} onOpen={() => onOpenMonitor(item.id)} />)}</div> : <p className="empty-inline">Belum ada layanan. Tambahkan layanan untuk mulai mengecek server.</p>}
+        {services.length > 0 && <ServiceList monitors={services} onOpen={onOpenMonitor} />}
+        {monitors.data?.length === 0 && <p className="empty-inline">Belum ada layanan. Tambahkan layanan untuk mulai mengecek server.</p>}
       </section>
       {editing && <MachineFormDialog gate={gate} initial={record} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void queryClient.invalidateQueries({ queryKey: ["machine", id] }); void queryClient.invalidateQueries({ queryKey: ["machines"] }); }} />}
       {confirmDelete && <Dialog title="Hapus server" busy={remove.isPending} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>

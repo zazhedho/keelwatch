@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Notice } from "../components/Notice";
-import { ServiceRow } from "../components/ServiceRow";
+import { ServiceList } from "../components/ServiceList";
 import { serviceStatus, sortMonitors } from "../components/StatusMark";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { getAll, SessionGate } from "../lib/queries";
@@ -70,9 +70,7 @@ export function Overview({
               <button className="button button--small" type="button" onClick={() => onAddMonitor(machine.id)}>Tambah layanan</button>
             </div>
             {rows.length ? (
-              <div className="service-list">
-                {rows.map((monitor) => <ServiceRow key={monitor.id} monitor={monitor} onOpen={() => onOpenMonitor(monitor.id)} />)}
-              </div>
+              <ServiceList monitors={rows} onOpen={onOpenMonitor} />
             ) : (
               <div className="empty-services"><span>Belum ada layanan</span><button className="text-button" type="button" onClick={() => onAddMonitor(machine.id)}>Tambah layanan</button></div>
             )}

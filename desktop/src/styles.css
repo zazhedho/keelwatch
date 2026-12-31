@@ -101,6 +101,7 @@ button {
 button:hover:not(:disabled) { border-color: var(--color-accent); }
 button:active:not(:disabled) { background: var(--color-sidebar); }
 button:disabled { cursor: wait; opacity: 0.65; }
+h1[tabindex="-1"]:focus { outline: none; }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 input, textarea { accent-color: var(--color-accent); caret-color: var(--color-accent); }
 
@@ -109,7 +110,7 @@ h1 { margin-bottom: var(--space-2); font-size: var(--type-title); font-weight: 6
 h2 { margin-bottom: var(--space-3); font-size: var(--type-section); font-weight: 650; line-height: 1.3; }
 h3 { margin-bottom: var(--space-1); font-size: var(--type-body); font-weight: 620; }
 p { line-height: 1.5; }
-time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, .uptime-list dd { font-variant-numeric: tabular-nums; }
+time, .service-list td, .detail-metrics dd, .uptime-list dd { font-variant-numeric: tabular-nums; }
 
 .app-shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: 100vh; }
 .sidebar { position: sticky; top: 0; display: flex; flex-direction: column; align-self: start; height: 100vh; min-width: 0; padding: var(--space-6) var(--space-4); background: var(--color-sidebar); }
@@ -143,8 +144,13 @@ time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, 
 .machine-group-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--color-line); }
 .machine-group-heading h2 { margin: 0; }
 .machine-group-heading p { margin: var(--space-1) 0 0; color: var(--color-muted); font-size: var(--type-small); overflow-wrap: anywhere; }
-.service-list { margin-top: var(--space-1); }
-.service-row { display: grid; grid-template-columns: minmax(9rem, 11.5rem) minmax(7rem, 1fr) minmax(6.5rem, auto) minmax(5rem, auto) minmax(4rem, auto); align-items: center; gap: var(--space-3); min-height: 3rem; padding: var(--space-2) 0; border-bottom: 1px solid var(--color-line); }
+.service-list { margin-top: var(--space-1); overflow-x: auto; }
+.service-list table { width: 100%; min-width: 30rem; border-collapse: collapse; table-layout: fixed; }
+.service-list th, .service-list td { width: 5.75rem; padding: var(--space-3) 0 var(--space-3) var(--space-3); border-bottom: 1px solid var(--color-line); color: var(--color-muted); text-align: right; }
+.service-list th { padding-block: var(--space-2); font-size: var(--type-small); font-weight: 400; }
+.service-list :is(th, td):nth-child(-n + 2) { text-align: left; }
+.service-list :is(th, td):first-child { width: 8rem; padding-left: 0; }
+.service-list :is(th, td):nth-child(2) { width: auto; }
 .status { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--type-small); font-weight: 650; white-space: nowrap; }
 .status--down { color: var(--color-down); }
 .status--up { color: var(--color-up); }
@@ -152,7 +158,6 @@ time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, 
 .status--waiting { color: var(--color-wait); }
 .status--unknown { color: var(--color-wait); }
 .service-name { min-width: 0; min-height: auto; padding: 0; border: 0; background: transparent; color: var(--color-ink); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
-.service-duration, .service-latency, .service-uptime { color: var(--color-muted); text-align: right; white-space: nowrap; }
 .empty-services { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) 0; color: var(--color-muted); }
 .empty-state { max-width: 36rem; margin-top: var(--space-10); padding-top: var(--space-6); border-top: 1px solid var(--color-line); }
 .empty-state h2 { margin-bottom: var(--space-2); }
@@ -162,7 +167,7 @@ time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, 
 
 .notice { margin: var(--space-4) 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-small); color: var(--color-notice); background: var(--color-notice-surface); overflow-wrap: anywhere; }
 .notice--info { color: var(--color-muted); background: var(--color-sidebar); }
-.error-page { max-width: 42rem; }
+.page.error-page { max-width: 42rem; }
 .detail-page { max-width: 66rem; }
 .back-button { display: inline-block; margin-bottom: var(--space-5); }
 .detail-heading { align-items: start; padding-bottom: var(--space-5); border-bottom: 1px solid var(--color-line); }
@@ -217,10 +222,6 @@ time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, 
 
 .screen-reader-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
-@media (min-width: 700px) and (max-width: 850px) {
-  .service-row { grid-template-columns: minmax(6rem, 10rem) minmax(5rem, 1fr) minmax(4rem, auto) minmax(3.5rem, auto) minmax(3rem, auto); gap: var(--space-2); }
-}
-
 @media (max-width: 699px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar { position: static; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); height: auto; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-line); }
@@ -241,13 +242,6 @@ time, .service-duration, .service-latency, .service-uptime, .detail-metrics dd, 
   .main-content { padding: var(--space-5) var(--space-4); }
   .page-heading, .detail-heading, .machine-group-heading { align-items: start; flex-direction: column; }
   .summary-row { width: 100%; justify-content: space-between; }
-  .service-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); }
-  .service-row .status, .service-name { grid-column: 1; }
-  .service-duration, .service-latency, .service-uptime { grid-column: 2; }
-  .service-duration { grid-row: 1; }
-  .service-latency { grid-row: 2; }
-  .service-uptime { grid-row: 3; }
-  .service-name { max-width: 100%; text-align: left; }
   .history-row { grid-template-columns: minmax(0, 1fr) auto; padding: var(--space-2) 0; }
   .history-row .status { grid-column: 1; }
   .uptime-list { grid-template-columns: 1fr; }

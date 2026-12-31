@@ -65,6 +65,8 @@ const monitor = (overrides: Partial<Monitor> = {}): Monitor => ({
   updated_at: "2026-12-31T03:00:00Z",
   ...overrides,
 });
+const serviceRows = (scope: Pick<typeof screen, "getAllByRole"> = screen) =>
+  scope.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent?.replace(/^. /, "")).reverse().join(": "));
 const logId = "00000000-0000-4000-8000-000000000000";
 const page = <T,>(data: T[], current_page = 1, next_page = false, limit = 100) => {
   const total_data = next_page ? current_page * limit + 1 : Math.max(0, (current_page - 1) * limit + data.length);
@@ -234,14 +236,14 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${String(args.path)}`);
     });
     render(<App />);
-    const down = await screen.findByRole("article", { name: "Layanan API: Mati" });
+    const down = await screen.findByRole("row", { name: /Mati API/ });
     expect(down).toBeTruthy();
-    const rows = screen.getAllByRole("article").map((row) => row.getAttribute("aria-label"));
-    expect(rows).toEqual(["Layanan API: Mati", "Layanan Menunggu: Menunggu cek pertama", "Layanan Hidup: Hidup"]);
+    const rows = serviceRows();
+    expect(rows).toEqual(["API: Mati", "Menunggu: Menunggu cek pertama", "Hidup: Hidup"]);
     expect(screen.getByText("1 layanan mati")).toBeTruthy();
-    expect(screen.getByLabelText(/Mati sejak: \d/)).toBeTruthy();
-    expect(screen.getByLabelText("Waktu jawab: 81 ms")).toBeTruthy();
-    expect(screen.getByLabelText("Hidup 24 jam: 100%")).toBeTruthy();
+    expect(within(down).getAllByRole("cell")[2].textContent).toMatch(/\d+ (hari|jam|menit)|kurang dari/);
+    const alive = within(screen.getByRole("row", { name: /Hidup Hidup/ })).getAllByRole("cell").slice(3);
+    expect(alive.map((cell) => cell.textContent)).toEqual(["81 ms", "100%"]);
   });
 
   it("shows outages first, then sorts servers by name and keeps that order in server details", async () => {
@@ -266,12 +268,12 @@ describe("desktop screens", () => {
     const groups = await screen.findAllByRole("region");
     const machineGroups = groups.filter((node) => node.classList.contains("machine-group"));
     expect(machineGroups.map((node) => node.textContent?.includes("Down") ? "Down" : "Aman")).toEqual(["Down", "Aman"]);
-    const rows = within(machineGroups[0]).getAllByRole("article").map((node) => node.getAttribute("aria-label"));
-    expect(rows).toEqual(["Layanan Able down: Mati", "Layanan Zulu down: Mati"]);
+    const rows = serviceRows(within(machineGroups[0]));
+    expect(rows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
     await user.click(within(machineGroups[0]).getByRole("button", { name: "Down" }));
     expect(await screen.findByRole("heading", { name: "Down" })).toBeTruthy();
-    const detailRows = screen.getAllByRole("article").map((node) => node.getAttribute("aria-label"));
-    expect(detailRows).toEqual(["Layanan Able down: Mati", "Layanan Zulu down: Mati"]);
+    const detailRows = serviceRows();
+    expect(detailRows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
   });
 
   it("invites the user to add a server when the account is empty", async () => {
@@ -884,5 +886,39 @@ describe("desktop screens", () => {
     expect(await screen.findByText("Layanan Bima")).toBeTruthy();
     expect(screen.queryByText("API")).toBeNull();
     expect(screen.getByText("Bima")).toBeTruthy();
+  });
+});
+
+describe("failed lists", () => {
+  it("does not claim that a server or service has no data when loading it failed", async () => {
+    const user = userEvent.setup();
+    signedIn((command, args) => {
+      if (command !== "api_request") return undefined;
+      const path = String(args.path);
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path.startsWith("/api/monitors?machine_id=")) return Promise.reject(apiError(500, "internal_server_error"));
+      if (path.startsWith("/api/monitors?")) return page([monitor()]);
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 98.2, week: null, month: null } });
+      return Promise.reject(apiError(500, "internal_server_error"));
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await screen.findByText("Permintaan gagal. Coba lagi.");
+    expect(screen.queryByText(/Belum ada layanan/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Kembali ke ringkasan" }));
+    await user.click(await screen.findByRole("button", { name: "API" }));
+    await waitFor(() => expect(screen.getAllByText("Permintaan gagal. Coba lagi.")).toHaveLength(2));
+    expect(screen.queryByText("Belum ada hasil cek.")).toBeNull();
+    expect(screen.queryByText("Belum ada gangguan.")).toBeNull();
+  });
+
+  it("names every column of the service list", async () => {
+    signedIn((command, args) => command === "api_request" && String(args.path).startsWith("/api/machines?") ? page([machine()]) : page([monitor()]));
+    render(<App />);
+    await screen.findByRole("button", { name: "API" });
+    for (const name of ["Status", "Layanan", "Lama mati", "Waktu jawab", "Hidup 24 jam"]) {
+      expect(screen.getByRole("columnheader", { name })).toBeTruthy();
+    }
   });
 });
