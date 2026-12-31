@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use domain::monitor::{
 use infra::mail::SmtpSender;
 use time::OffsetDateTime;
 use tokio::sync::watch;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
 
 pub struct WorkerParts {
@@ -39,7 +40,8 @@ impl Heartbeat {
 }
 
 pub async fn run(parts: WorkerParts, heartbeat: Heartbeat, stop: watch::Receiver<bool>) {
-    let checks = tokio::spawn(check_loop(
+    let mut loops = JoinSet::new();
+    loops.spawn(check_loop(
         parts.schedule.clone(),
         parts.prober,
         parts.connectivity,
@@ -47,14 +49,21 @@ pub async fn run(parts: WorkerParts, heartbeat: Heartbeat, stop: watch::Receiver
         heartbeat,
         stop.clone(),
     ));
-    let mail = tokio::spawn(mail_loop(parts.alerts, parts.mail, stop.clone()));
-    let prune = tokio::spawn(prune_loop(parts.schedule, stop));
-    for result in [checks.await, mail.await, prune.await] {
-        if result.is_err() {
-            tracing::error!(
-                reason = "worker_loop_panicked",
-                "background worker loop failed"
-            );
+    loops.spawn(mail_loop(parts.alerts, parts.mail, stop.clone()));
+    loops.spawn(prune_loop(parts.schedule, stop.clone()));
+    while let Some(result) = loops.join_next().await {
+        if !*stop.borrow() {
+            match result {
+                Ok(()) => tracing::error!(
+                    reason = "worker_loop_stopped",
+                    "background worker loop stopped unexpectedly"
+                ),
+                Err(_) => tracing::error!(
+                    reason = "worker_loop_panicked",
+                    "background worker loop failed"
+                ),
+            }
+            return;
         }
     }
 }
@@ -67,40 +76,34 @@ async fn check_loop(
     heartbeat: Heartbeat,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut checks = JoinSet::<(String, Result<(), JoinError>)>::new();
+    let mut checks = JoinSet::<()>::new();
+    let mut monitor_ids = HashMap::<Id, String>::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
 
     loop {
-        while let Some(result) = checks.try_join_next() {
-            log_check_result(result);
+        while let Some(result) = checks.try_join_next_with_id() {
+            log_check_result(result, &mut monitor_ids);
         }
         if *stop.borrow() {
             break;
         }
         let free = concurrency.saturating_sub(checks.len());
         if free > 0 {
-            let claim = tokio::select! {
-                biased;
-                _ = wait_for_stop(&mut stop) => break,
-                result = schedule.claim(i64::try_from(free).unwrap_or(i64::MAX)) => result,
-            };
-            match claim {
+            match schedule
+                .claim(i64::try_from(free).unwrap_or(i64::MAX))
+                .await
+            {
                 Ok(due) => {
                     heartbeat.beat();
-                    if *stop.borrow() {
-                        break;
-                    }
                     for due in due.into_iter().take(free) {
                         let monitor_id = due.monitor_id.to_string();
                         let schedule = schedule.clone();
                         let prober = prober.clone();
                         let connectivity = connectivity.clone();
-                        checks.spawn(async move {
-                            let task = tokio::spawn(check_one(schedule, prober, connectivity, due));
-                            (monitor_id, task.await)
-                        });
+                        let task = checks.spawn(check_one(schedule, prober, connectivity, due));
+                        monitor_ids.insert(task.id(), monitor_id);
                     }
                 }
                 Err(_) => {
@@ -110,13 +113,13 @@ async fn check_loop(
         }
         tokio::select! {
             _ = ticker.tick() => {}
-            Some(result) = checks.join_next(), if !checks.is_empty() => log_check_result(result),
+            Some(result) = checks.join_next_with_id(), if !checks.is_empty() => log_check_result(result, &mut monitor_ids),
             _ = wait_for_stop(&mut stop) => break,
         }
     }
 
-    while let Some(result) = checks.join_next().await {
-        log_check_result(result);
+    while let Some(result) = checks.join_next_with_id().await {
+        log_check_result(result, &mut monitor_ids);
     }
 }
 
@@ -142,15 +145,18 @@ async fn check_one(
     }
 }
 
-fn log_check_result(result: Result<(String, Result<(), JoinError>), JoinError>) {
+fn log_check_result(result: Result<(Id, ()), JoinError>, monitor_ids: &mut HashMap<Id, String>) {
     match result {
-        Ok((monitor_id, Err(_))) => {
-            tracing::error!(monitor_id = %monitor_id, reason = "check_panicked", "monitor check failed");
+        Ok((id, ())) => {
+            monitor_ids.remove(&id);
         }
-        Err(_) => {
-            tracing::error!(reason = "check_task_panicked", "monitor check task failed");
+        Err(error) => {
+            if let Some(monitor_id) = monitor_ids.remove(&error.id()) {
+                tracing::error!(monitor_id = %monitor_id, reason = "check_panicked", "monitor check failed");
+            } else {
+                tracing::error!(reason = "check_task_panicked", "monitor check task failed");
+            }
         }
-        Ok((_, Ok(()))) => {}
     }
 }
 
@@ -166,27 +172,23 @@ async fn mail_loop(
         if *stop.borrow() {
             return;
         }
-        let expired = tokio::select! {
-            biased;
-            _ = wait_for_stop(&mut stop) => return,
-            result = alerts.expire() => result,
-        };
-        match expired {
-            Ok(count) if count != 0 => {
-                tracing::info!(expired = count, "old alerts expired");
-            }
-            Ok(_) => {}
-            Err(_) => {
-                tracing::error!(reason = "expire_failed", "alert expiration failed");
-            }
-        }
         loop {
-            let claim = tokio::select! {
-                biased;
-                _ = wait_for_stop(&mut stop) => return,
-                result = alerts.claim() => result,
-            };
-            let batch = match claim {
+            if *stop.borrow() {
+                return;
+            }
+            match alerts.expire().await {
+                Ok(count) if count != 0 => {
+                    tracing::info!(expired = count, "old alerts expired");
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    tracing::error!(reason = "expire_failed", "alert expiration failed");
+                }
+            }
+            if *stop.borrow() {
+                return;
+            }
+            let batch = match alerts.claim().await {
                 Ok(Some(batch)) => batch,
                 Ok(None) => break,
                 Err(_) => {
@@ -230,13 +232,9 @@ async fn prune_loop(schedule: Arc<dyn ScheduleRepository>, mut stop: watch::Rece
             return;
         }
         loop {
-            let pruned = tokio::select! {
-                biased;
-                _ = wait_for_stop(&mut stop) => return,
-                result = schedule.prune(10_000) => result,
-            };
+            let pruned = schedule.prune(10_000).await;
             match pruned {
-                Ok(10_000) => continue,
+                Ok(10_000) if !*stop.borrow() => continue,
                 Ok(_) => break,
                 Err(_) => {
                     tracing::error!(reason = "prune_failed", "check pruning failed");
@@ -316,6 +314,10 @@ mod tests {
             *schedule.prune_results.lock().unwrap() = results.iter().copied().collect();
             schedule
         }
+
+        fn add_due(&self, monitor: DueCheck) {
+            self.due.lock().unwrap().push_back(monitor);
+        }
     }
 
     #[async_trait]
@@ -360,7 +362,9 @@ mod tests {
         batches: Mutex<VecDeque<Option<AlertBatch>>>,
         claims: AtomicUsize,
         expires: AtomicUsize,
+        claims_after_expire: Mutex<Vec<usize>>,
         marked: Mutex<Vec<Vec<Uuid>>>,
+        panic_claim: AtomicBool,
     }
 
     impl FakeAlerts {
@@ -369,8 +373,16 @@ mod tests {
                 batches: Mutex::new(VecDeque::new()),
                 claims: AtomicUsize::new(0),
                 expires: AtomicUsize::new(0),
+                claims_after_expire: Mutex::new(Vec::new()),
                 marked: Mutex::new(Vec::new()),
+                panic_claim: AtomicBool::new(false),
             })
+        }
+
+        fn panicking() -> Arc<Self> {
+            let alerts = Self::empty();
+            alerts.panic_claim.store(true, Ordering::SeqCst);
+            alerts
         }
 
         fn one_batch(batch: AlertBatch) -> Arc<Self> {
@@ -388,6 +400,13 @@ mod tests {
     impl AlertRepository for FakeAlerts {
         async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
             self.claims.fetch_add(1, Ordering::SeqCst);
+            self.claims_after_expire
+                .lock()
+                .unwrap()
+                .push(self.expires.load(Ordering::SeqCst));
+            if self.panic_claim.load(Ordering::SeqCst) {
+                panic!("test alert claim panic");
+            }
             Ok(self.batches.lock().unwrap().pop_front().flatten())
         }
 
@@ -520,7 +539,7 @@ mod tests {
     }
 
     fn parts(
-        schedule: Arc<FakeSchedule>,
+        schedule: Arc<dyn ScheduleRepository>,
         alerts: Arc<FakeAlerts>,
         prober: Arc<FakeProber>,
         connectivity: Arc<FakeConnectivity>,
@@ -683,6 +702,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_panicking_alert_claim_stops_the_worker() {
+        let (mut task, stop, _) = start(parts(
+            FakeSchedule::due(0),
+            FakeAlerts::panicking(),
+            FakeProber::new(result(Outcome::Up), Duration::ZERO),
+            FakeConnectivity::new(true),
+            mail(1),
+            1,
+        ));
+        let finished = tokio::time::timeout(Duration::from_millis(10), &mut task).await;
+        if finished.is_err() {
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        }
+        assert!(finished.is_ok(), "worker stayed up after alert claim panic");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn heartbeat_expires_after_three_minutes() {
         let heartbeat = Heartbeat::default();
         assert!(!heartbeat.is_recent());
@@ -716,6 +753,57 @@ mod tests {
         assert_eq!(schedule.records.lock().unwrap().len(), 1);
     }
 
+    struct PendingSchedule {
+        started: Notify,
+        release: Notify,
+        records: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ScheduleRepository for PendingSchedule {
+        async fn claim(&self, _limit: i64) -> Result<Vec<DueCheck>, MonitorError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(vec![due(10), due(11)])
+        }
+
+        async fn record(
+            &self,
+            _due: &DueCheck,
+            _checked_at: OffsetDateTime,
+            _result: &CheckResult,
+        ) -> Result<bool, MonitorError> {
+            self.records.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }
+
+        async fn prune(&self, _limit: i64) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_finishing_after_stop_records_every_returned_row() {
+        let schedule = Arc::new(PendingSchedule {
+            started: Notify::new(),
+            release: Notify::new(),
+            records: AtomicUsize::new(0),
+        });
+        let (task, stop, _) = start(parts(
+            schedule.clone(),
+            FakeAlerts::empty(),
+            FakeProber::new(result(Outcome::Up), Duration::ZERO),
+            FakeConnectivity::new(true),
+            mail(1),
+            2,
+        ));
+        schedule.started.notified().await;
+        stop.send(true).unwrap();
+        schedule.release.notify_one();
+        task.await.unwrap();
+        assert_eq!(schedule.records.load(Ordering::SeqCst), 2);
+    }
+
     #[tokio::test]
     async fn stuck_mail_does_not_block_checks() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -745,7 +833,7 @@ mod tests {
             email: "person@example.test".to_owned(),
             alerts: vec![alert],
         });
-        let schedule = FakeSchedule::due(1);
+        let schedule = FakeSchedule::due(0);
         let (task, stop, _) = start(parts(
             schedule.clone(),
             alerts.clone(),
@@ -755,10 +843,14 @@ mod tests {
             1,
         ));
         accepted.notified().await;
+        schedule.add_due(due(12));
+        tokio::time::sleep(Duration::from_secs(1)).await;
         until(|| !schedule.records.lock().unwrap().is_empty()).await;
         assert_eq!(alerts.claims.load(Ordering::SeqCst), 1);
 
         stop.send(true).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
         release.notify_one();
         task.await.unwrap();
         server.await.unwrap();
@@ -797,6 +889,46 @@ mod tests {
         task.await.unwrap();
 
         assert!(alerts.marked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiration_runs_before_each_alert_claim() {
+        let alerts = FakeAlerts::batches(vec![
+            AlertBatch {
+                email: "first@example.test".to_owned(),
+                alerts: vec![test_alert(40)],
+            },
+            AlertBatch {
+                email: "second@example.test".to_owned(),
+                alerts: vec![test_alert(50)],
+            },
+        ]);
+        let (task, stop, _) = start(parts(
+            FakeSchedule::due(0),
+            alerts.clone(),
+            FakeProber::new(result(Outcome::Up), Duration::ZERO),
+            FakeConnectivity::new(true),
+            mail(1),
+            1,
+        ));
+        until(|| alerts.claims.load(Ordering::SeqCst) == 3).await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert_eq!(*alerts.claims_after_expire.lock().unwrap(), [1, 2, 3]);
+    }
+
+    fn test_alert(id: u128) -> Alert {
+        Alert {
+            id: Uuid::from_u128(id),
+            incident_id: Uuid::from_u128(id + 1),
+            kind: AlertKind::Down,
+            machine: "machine".to_owned(),
+            monitor: "monitor".to_owned(),
+            error: ErrorKind::Connect,
+            status_code: None,
+            started_at: OffsetDateTime::UNIX_EPOCH,
+            ended_at: None,
+        }
     }
 
     #[tokio::test(start_paused = true)]

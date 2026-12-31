@@ -129,8 +129,13 @@ impl App {
             let _ = stopped.await;
         });
         let mut server = tokio::spawn(server.into_future());
-
-        shutdown.await;
+        let worker_failed = tokio::select! {
+            biased;
+            _ = &mut worker => true,
+            _ = shutdown => false,
+        };
+        let mut worker_finished = worker_failed;
+        let mut server_finished = false;
         let deadline = Instant::now() + self.shutdown_timeout;
         tracing::info!("shutting down");
         draining.store(true, Ordering::Relaxed);
@@ -139,18 +144,31 @@ impl App {
         match tokio::time::timeout_at(deadline, async {
             tokio::time::sleep(self.shutdown_delay).await;
             drop(stop);
-            (&mut server).await??;
-            (&mut worker).await.context("background worker failed")?;
+            let result = (&mut server).await;
+            server_finished = true;
+            result??;
+            if !worker_finished {
+                let result = (&mut worker).await;
+                worker_finished = true;
+                result.map_err(|_| anyhow::anyhow!("background worker failed"))?;
+            }
             self.kit.close().await;
             self.pool.close().await;
             anyhow::Ok(())
         })
         .await
         {
+            Ok(Ok(())) if worker_failed => Err(anyhow::anyhow!("background worker stopped")),
             Ok(result) => result,
             Err(_) => {
-                worker.abort();
-                let _ = worker.await;
+                if !server_finished {
+                    server.abort();
+                    let _ = server.await;
+                }
+                if !worker_finished {
+                    worker.abort();
+                    let _ = worker.await;
+                }
                 Err(anyhow::anyhow!("shutdown timed out"))
             }
         }
@@ -199,19 +217,24 @@ pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::Mutex;
 
     use api::HttpOptions;
     use async_trait::async_trait;
-    use domain::monitor::{CheckResult, Connectivity, ErrorKind, Outcome, Prober};
+    use domain::monitor::{
+        AlertBatch, AlertRepository, CheckResult, Connectivity, DueCheck, ErrorKind, MonitorError,
+        Outcome, Prober, ScheduleRepository,
+    };
     use domain::shared::FieldError;
     use infra::database::{DatabaseConnection, DatabaseOptions};
     use infra::mail::{SmtpSettings, SmtpTls};
     use infra::monitor::{PgAlertRepository, PgScheduleRepository};
     use infra::redis::RedisConnection;
     use serde_json::Value;
+    use time::OffsetDateTime;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
-    use tokio::sync::oneshot;
+    use tokio::sync::{Notify, oneshot};
     use tokio::task::JoinHandle;
 
     use super::*;
@@ -260,6 +283,111 @@ mod tests {
                 status_code: Some(200),
                 latency_ms: Some(1),
             }
+        }
+    }
+
+    struct EmptyAlerts;
+
+    #[async_trait]
+    impl AlertRepository for EmptyAlerts {
+        async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
+            Ok(None)
+        }
+
+        async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
+            Ok(())
+        }
+
+        async fn expire(&self) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct PanickingAlerts;
+
+    #[async_trait]
+    impl AlertRepository for PanickingAlerts {
+        async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
+            panic!("test alert claim panic");
+        }
+
+        async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
+            Ok(())
+        }
+
+        async fn expire(&self) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct TestSchedule {
+        due: Mutex<Vec<DueCheck>>,
+    }
+
+    impl TestSchedule {
+        fn one_due() -> Self {
+            Self {
+                due: Mutex::new(vec![DueCheck {
+                    monitor_id: uuid::Uuid::now_v7(),
+                    revision: 0,
+                    url: "https://monitor.example.test/secret".to_owned(),
+                    expected_status: None,
+                }]),
+            }
+        }
+
+        fn empty() -> Self {
+            Self {
+                due: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ScheduleRepository for TestSchedule {
+        async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError> {
+            let mut due = self.due.lock().unwrap();
+            let count = usize::try_from(limit).unwrap_or(0).min(due.len());
+            Ok(due.drain(..count).collect())
+        }
+
+        async fn record(
+            &self,
+            _due: &DueCheck,
+            _checked_at: OffsetDateTime,
+            _result: &CheckResult,
+        ) -> Result<bool, MonitorError> {
+            Ok(true)
+        }
+
+        async fn prune(&self, _limit: i64) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct ProbeDrop(Arc<Notify>);
+
+    impl Drop for ProbeDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    struct StuckProber {
+        started: Arc<Notify>,
+        dropped: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Prober for StuckProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            let _drop = ProbeDrop(self.dropped.clone());
+            self.started.notify_one();
+            std::future::pending::<CheckResult>().await
         }
     }
 
@@ -563,6 +691,85 @@ mod tests {
         assert_eq!(error.to_string(), "shutdown timed out");
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(2));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_panicking_worker_loop_stops_the_server_without_a_shutdown_signal(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        let mut app = App::build(config).await.unwrap();
+        app.worker.alerts = Arc::new(PanickingAlerts);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            app.serve(listener, std::future::pending()),
+        )
+        .await
+        .expect("server did not stop after a worker loop failed");
+        assert_eq!(result.unwrap_err().to_string(), "background worker stopped");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn shutdown_timeout_drops_a_check_that_never_finishes(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        config.shutdown_timeout = Duration::from_millis(100);
+        let mut app = App::build(config).await.unwrap();
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        app.worker.schedule = Arc::new(TestSchedule::one_due());
+        app.worker.alerts = Arc::new(EmptyAlerts);
+        app.worker.prober = Arc::new(StuckProber {
+            started: started.clone(),
+            dropped: dropped.clone(),
+        });
+        app.worker.connectivity = Arc::new(Online);
+        let running = start_app(app).await;
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        running.stop.send(()).unwrap();
+        assert_eq!(
+            running.server.await.unwrap().unwrap_err().to_string(),
+            "shutdown timed out"
+        );
+        tokio::time::timeout(Duration::from_secs(1), dropped.notified())
+            .await
+            .expect("probe task survived the shutdown timeout");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn shutdown_deadline_after_worker_exit_does_not_poll_worker_twice(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        config.shutdown_timeout = Duration::from_millis(100);
+        let mut app = App::build(config).await.unwrap();
+        app.worker.schedule = Arc::new(TestSchedule::empty());
+        app.worker.alerts = Arc::new(EmptyAlerts);
+        let held = app.pool.acquire().await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(app.serve(listener, async {
+            let _ = stopped.await;
+        }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if status(address, "GET", "/workerz", "").await == 200 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker never beat its heartbeat");
+        stop.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("shutdown did not finish")
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "shutdown timed out");
+        drop(held);
     }
 
     async fn has_machines_table(pool: &PgPool) -> bool {
@@ -909,6 +1116,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(summary["messages"].as_array().unwrap().len(), 1);
+        let sent: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM alerts WHERE owner_id = $1 AND sent_at IS NOT NULL)",
+        )
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(sent);
 
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
@@ -986,12 +1201,13 @@ mod tests {
         let task = tokio::spawn(crate::worker::run(parts, Heartbeat::default(), receiver));
         let started = std::time::Instant::now();
         loop {
-            let checked: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM checks WHERE monitor_id = ANY($1)")
-                    .bind(&monitor_ids)
-                    .fetch_one(&worker_pool)
-                    .await
-                    .unwrap();
+            let checked: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT monitor_id) FROM checks WHERE monitor_id = ANY($1)",
+            )
+            .bind(&monitor_ids)
+            .fetch_one(&worker_pool)
+            .await
+            .unwrap();
             if checked == 1_000 {
                 break;
             }
@@ -1002,6 +1218,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(60));
         stop.send(true).unwrap();
         task.await.unwrap();
         worker_pool.close().await;

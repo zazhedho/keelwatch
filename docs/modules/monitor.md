@@ -95,4 +95,4 @@ its recovery share a batch, the email has one recovery line while both queue row
 Messages are plain text in Indonesian. They include machine and monitor names, the failure reason, and WIB timestamps;
 recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
 SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS`, and paired `SMTP_USERNAME`/`SMTP_PASSWORD` settings.
-SMTP requests time out after 10 seconds.
+Individual SMTP requests time out after 10 seconds. A whole send is bounded at 30 seconds.
