@@ -63,9 +63,12 @@ impl ScheduleRepository for PgScheduleRepository {
         let mut transaction = self.pool.begin().await.map_err(schedule_error)?;
         let current = sqlx::query!(
             "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors
-             WHERE id = $1 AND revision = $2 AND NOT paused FOR UPDATE",
+             WHERE id = $1 AND revision = $2 AND NOT paused
+               AND (last_checked_at IS NULL OR last_checked_at < $3)
+             FOR UPDATE",
             due.monitor_id,
             due.revision,
+            checked_at,
         )
         .fetch_optional(&mut *transaction)
         .await

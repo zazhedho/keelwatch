@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors\n             WHERE id = $1 AND revision = $2 AND NOT paused FOR UPDATE",
+  "query": "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors\n             WHERE id = $1 AND revision = $2 AND NOT paused\n               AND (last_checked_at IS NULL OR last_checked_at < $3)\n             FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -51,7 +51,8 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8"
+        "Int8",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -61,5 +62,5 @@
       true
     ]
   },
-  "hash": "720a64690f52326fc8f5eb51e061d417c2a8a676d6642ba9da5f198c150ae187"
+  "hash": "09e1c234a0c5ce730e4aedff127b1cd9b4f526760a318a413fb8ef5847c6b84c"
 }

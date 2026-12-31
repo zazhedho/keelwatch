@@ -65,8 +65,9 @@ is claimed once and starts a new 60-second interval. Paused monitors and monitor
 deleted are skipped.
 
 Results are recorded if the monitor still exists, is unpaused, and its revision matches the claim. Changing
-the URL or expected status, pausing, or resuming invalidates earlier claims. Each accepted result stores a
-check and updates the last check time and latency. Unknown results keep the current state and failure streak.
+the URL or expected status, pausing, or resuming invalidates earlier claims. Results whose probes started at
+or before the last recorded check time are dropped. Each accepted result stores a check and updates the last
+check time and latency. Unknown results keep the current state and failure streak.
 
 Two consecutive failures put a monitor in the down state and open an incident dated to the first failure.
 One success recovers a down monitor and closes its incident. A check, its state update, and any incident

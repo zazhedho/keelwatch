@@ -134,14 +134,18 @@ async fn a_claimed_monitor_is_due_again_in_a_minute(pool: PgPool) {
     assert!((before + Duration::MINUTE..=after + Duration::MINUTE).contains(&next));
     assert!(schedule.claim(1).await.unwrap().is_empty());
 
+    make_due_again(&pool, id).await;
+    assert_eq!(claim_one(&schedule).await.monitor_id, id);
+}
+
+async fn make_due_again(pool: &PgPool, id: Uuid) {
     sqlx::query!(
         "UPDATE monitors SET next_check_at = next_check_at - interval '60 seconds' WHERE id = $1",
         id
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
-    assert_eq!(claim_one(&schedule).await.monitor_id, id);
 }
 
 async fn database_now(pool: &PgPool) -> OffsetDateTime {
@@ -178,6 +182,45 @@ async fn an_overdue_monitor_is_claimed_once(pool: PgPool) {
 
     assert_eq!(claim_one(&schedule).await.monitor_id, id);
     assert!(schedule.claim(1).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn claim_skips_a_locked_earliest_monitor(pool: PgPool) {
+    let (schedule, monitors, owner, earliest) = setup(&pool).await;
+    let machine = insert_machine(&pool, owner).await;
+    let mut expected = HashSet::new();
+    for _ in 0..2 {
+        expected.insert(
+            insert_monitor(&monitors, owner, machine, "monitor", URL, None)
+                .await
+                .id,
+        );
+    }
+    sqlx::query!(
+        "UPDATE monitors SET next_check_at = now() - interval '3 hours' WHERE id = $1",
+        earliest,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query!("SELECT id FROM monitors WHERE id = $1 FOR UPDATE", earliest)
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    let claimed = tokio::time::timeout(StdDuration::from_secs(5), schedule.claim(2))
+        .await
+        .expect("claim waited for the locked monitor")
+        .unwrap();
+    assert_eq!(claimed.len(), 2);
+    let actual = claimed
+        .into_iter()
+        .map(|due| due.monitor_id)
+        .collect::<HashSet<_>>();
+    assert_eq!(actual, expected);
+    lock.rollback().await.unwrap();
+    assert_eq!(claim_one(&schedule).await.monitor_id, earliest);
 }
 
 #[sqlx::test(migrations = false)]
@@ -246,6 +289,74 @@ async fn stale_results_are_dropped(pool: PgPool) {
         );
     }
     assert_eq!(counts(&pool).await, (0, 0, 0));
+}
+
+#[sqlx::test(migrations = false)]
+async fn results_older_than_the_last_check_are_dropped(pool: PgPool) {
+    let (schedule, monitors, owner, id) = setup(&pool).await;
+    let older = claim_one(&schedule).await;
+    make_due_again(&pool, id).await;
+    let newer = claim_one(&schedule).await;
+    assert_eq!(
+        (older.monitor_id, older.revision),
+        (newer.monitor_id, newer.revision)
+    );
+
+    let first = postgres_timestamp() - Duration::minutes(2);
+    let second = first + Duration::MINUTE;
+    let success = CheckResult {
+        outcome: Outcome::Up,
+        status_code: Some(204),
+        latency_ms: Some(4),
+    };
+    assert!(schedule.record(&newer, second, &success).await.unwrap());
+    assert!(
+        !schedule.record(&older, first, &FAILURE).await.unwrap(),
+        "older result was accepted"
+    );
+
+    let (monitor, _) = monitors.find(owner, id).await.unwrap();
+    assert_eq!(monitor.state, State::Up);
+    assert_eq!(monitor.last_checked_at, Some(second));
+    assert_eq!(monitor.last_latency_ms, success.latency_ms);
+    let progress = sqlx::query!(
+        "SELECT consecutive_failures, first_failure_at FROM monitors WHERE id = $1",
+        id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(progress.consecutive_failures, 0);
+    assert_eq!(progress.first_failure_at, None);
+    assert_eq!(counts(&pool).await, (1, 0, 0));
+
+    make_due_again(&pool, id).await;
+    let later = claim_one(&schedule).await;
+    assert!(
+        schedule
+            .record(&later, second + Duration::MINUTE, &FAILURE)
+            .await
+            .unwrap()
+    );
+    assert_eq!(monitors.find(owner, id).await.unwrap().0.state, State::Up);
+    assert_eq!(counts(&pool).await, (2, 0, 0));
+}
+
+#[sqlx::test(migrations = false)]
+async fn results_at_the_last_check_time_are_dropped(pool: PgPool) {
+    let (schedule, _, _, _) = setup(&pool).await;
+    let due = claim_one(&schedule).await;
+    let checked_at = postgres_timestamp();
+    assert!(schedule.record(&due, checked_at, &FAILURE).await.unwrap());
+
+    for duplicate in [checked_at, checked_at + Duration::NANOSECOND] {
+        let result = schedule.record(&due, duplicate, &FAILURE).await;
+        assert!(
+            matches!(result, Ok(false)),
+            "expected a dropped result, got {result:?}"
+        );
+    }
+    assert_eq!(counts(&pool).await, (1, 0, 0));
 }
 
 #[sqlx::test(migrations = false)]

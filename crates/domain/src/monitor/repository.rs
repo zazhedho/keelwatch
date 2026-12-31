@@ -53,7 +53,8 @@ pub struct DueCheck {
 pub trait ScheduleRepository: Send + Sync {
     async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError>;
 
-    /// False when the monitor changed, was paused or was deleted meanwhile.
+    /// `checked_at` is when the probe started.
+    /// Returns false for a missing, paused, or revised monitor or a result no newer than the last check.
     async fn record(
         &self,
         due: &DueCheck,
