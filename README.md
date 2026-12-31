@@ -5,6 +5,8 @@ and Redis. Its `machine` module is a working reference across layers.
 
 Project API routes require a signed-in account. `/healthcheck`, `/readyz` and `/workerz` are public.
 
+See [the desktop guide](docs/desktop.md) for the Tauri app and its build settings.
+
 ## Quick start
 
 You need [rustup](https://rustup.rs) (it installs the toolchain in `rust-toolchain.toml`), Docker and `jq`.

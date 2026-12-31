@@ -1,0 +1,14 @@
+{
+  "identifier": "default",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-session-state",
+    "allow-login",
+    "allow-logout",
+    "allow-change-password",
+    "allow-forgot-password",
+    "allow-invite-user",
+    "allow-api-request"
+  ]
+}
