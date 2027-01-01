@@ -31,6 +31,7 @@ pub struct AlertBatch {
 #[async_trait]
 pub trait AlertRepository: Send + Sync {
     async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError>;
+    async fn has_waiting(&self) -> Result<bool, MonitorError>;
     async fn mark_sent(&self, ids: &[Uuid]) -> Result<(), MonitorError>;
     /// Marks alerts older than 24 hours as failed and returns how many.
     async fn expire(&self) -> Result<u64, MonitorError>;

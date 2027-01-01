@@ -64,6 +64,11 @@ impl Readiness for ServerReadiness {
 
 impl App {
     pub async fn build(config: Config) -> anyhow::Result<Self> {
+        if config.environment == crate::config::Environment::Production
+            && config.auth.trusted_proxies.is_empty()
+        {
+            tracing::warn!("TRUSTED_PROXIES is empty; clients behind a proxy share one rate limit");
+        }
         let pool = database::connect(&config.database).await?;
         let redis = redis::connect(&config.redis).await?;
         if config.run_migration {
@@ -264,7 +269,7 @@ mod tests {
 
     #[async_trait]
     impl Connectivity for Online {
-        async fn is_online(&self) -> bool {
+        async fn is_online(&self, _probe_started: std::time::Instant) -> bool {
             true
         }
     }
@@ -294,6 +299,10 @@ mod tests {
             Ok(None)
         }
 
+        async fn has_waiting(&self) -> Result<bool, MonitorError> {
+            Ok(false)
+        }
+
         async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
             Ok(())
         }
@@ -309,6 +318,10 @@ mod tests {
     impl AlertRepository for PanickingAlerts {
         async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
             panic!("test alert claim panic");
+        }
+
+        async fn has_waiting(&self) -> Result<bool, MonitorError> {
+            Ok(false)
         }
 
         async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
@@ -330,6 +343,7 @@ mod tests {
                 due: Mutex::new(vec![DueCheck {
                     monitor_id: uuid::Uuid::now_v7(),
                     revision: 0,
+                    claimed_at: OffsetDateTime::UNIX_EPOCH,
                     url: "https://monitor.example.test/secret".to_owned(),
                     expected_status: None,
                 }]),
@@ -777,6 +791,41 @@ mod tests {
             .execute(pool)
             .await
             .is_ok()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn production_startup_warns_once_about_missing_trusted_proxies(pool: PgPool) {
+        use tracing::instrument::WithSubscriber;
+
+        let cases = [
+            (Environment::Production, false, 1),
+            (Environment::Production, true, 0),
+            (Environment::Development, false, 0),
+        ];
+        for (environment, configured, count) in cases {
+            let logs = crate::test_logs::Capture::default();
+            let mut config = Config {
+                environment,
+                run_migration: false,
+                ..config(&pool)
+            };
+            if configured {
+                config
+                    .auth
+                    .trusted_proxies
+                    .push("127.0.0.1/32".parse().unwrap());
+            }
+            App::build(config)
+                .with_subscriber(logs.subscriber())
+                .await
+                .unwrap();
+            assert_eq!(
+                logs.text()
+                    .matches("clients behind a proxy share one rate limit")
+                    .count(),
+                count
+            );
+        }
     }
 
     #[sqlx::test(migrations = false)]

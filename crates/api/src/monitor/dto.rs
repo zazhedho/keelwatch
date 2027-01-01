@@ -141,6 +141,8 @@ pub(super) struct MonitorResponse {
     down_since: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
     last_checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    observed_at: OffsetDateTime,
     last_latency_ms: Option<i32>,
     uptime_24h: Option<f64>,
     #[serde(with = "time::serde::rfc3339")]
@@ -161,6 +163,7 @@ impl From<Monitor> for MonitorResponse {
             state: monitor.state.as_str(),
             down_since: monitor.down_since,
             last_checked_at: monitor.last_checked_at,
+            observed_at: monitor.observed_at,
             last_latency_ms: monitor.last_latency_ms,
             uptime_24h: monitor.uptime_24h,
             created_at: monitor.created_at,

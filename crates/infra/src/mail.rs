@@ -147,16 +147,14 @@ fn is_loopback(host: &str) -> bool {
 }
 
 fn smtp_error(error: SmtpError) -> MailSendError {
+    let status = error.status().map(u16::from);
     if error.is_timeout() {
         MailSendError::Timeout
     } else if error.is_tls() {
         MailSendError::Tls
-    } else if matches!(
-        error.status().map(u16::from),
-        Some(454 | 530 | 534 | 535 | 538)
-    ) {
+    } else if matches!(status, Some(454 | 530 | 534 | 535 | 538)) {
         MailSendError::Authentication
-    } else if error.is_transient() || error.is_permanent() {
+    } else if status != Some(421) && (error.is_transient() || error.is_permanent()) {
         MailSendError::Rejected
     } else {
         MailSendError::Connection
@@ -373,6 +371,31 @@ mod tests {
             assert!(!format!("{error:?}").contains(secret));
             assert!(!error.to_string().contains(secret));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn smtp_service_unavailable_counts_as_a_connection_failure() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept()?;
+            stream.write_all(b"421 service unavailable\r\n")
+        });
+        let sender = SmtpSender::new(settings(
+            address.ip().to_string(),
+            address.port(),
+            SmtpTls::None,
+        ))
+        .unwrap();
+        let result = sender
+            .send("person@example.test", "subject", "body".to_owned())
+            .await;
+        handle.join().unwrap()?;
+        assert!(
+            matches!(result, Err(super::MailSendError::Connection)),
+            "{result:?}"
+        );
         Ok(())
     }
 

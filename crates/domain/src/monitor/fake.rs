@@ -91,6 +91,7 @@ impl MonitorRepository for FakeMonitorRepository {
             state: State::Pending,
             down_since: None,
             last_checked_at: None,
+            observed_at: now,
             last_latency_ms: None,
             uptime_24h: None,
             created_at: now,

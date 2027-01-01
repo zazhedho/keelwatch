@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE monitors\n                 SET name = $3, url = $4, expected_status = $5, revision = revision + 1,\n                     state = 'pending', consecutive_failures = 0, first_failure_at = NULL,\n                     next_check_at = greatest(statement_timestamp(), CASE\n                         WHEN last_claimed_at <= statement_timestamp() + make_interval(secs => $6)\n                         THEN last_claimed_at + make_interval(secs => $7)\n                     END), updated_at = now()\n                 WHERE owner_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "36c51438976411b2211e8786b9b72b9b26b82dac7fe5d66a25b0c46038c4c344"
+}

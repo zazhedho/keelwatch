@@ -1,4 +1,4 @@
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use super::{ErrorKind, Outcome, State};
 
@@ -23,9 +23,20 @@ pub fn advance(
     current: &Progress,
     outcome: Outcome,
     checked_at: OffsetDateTime,
+    last_checked_at: Option<OffsetDateTime>,
 ) -> (Progress, Change) {
+    let mut current = *current;
+    if current.state != State::Down
+        && last_checked_at.is_some_and(|last| {
+            let gap = checked_at - last;
+            gap.is_negative() || gap > Duration::minutes(5)
+        })
+    {
+        current.consecutive_failures = 0;
+        current.first_failure_at = None;
+    }
     match outcome {
-        Outcome::Unknown => (*current, Change::None),
+        Outcome::Unknown => (current, Change::None),
         Outcome::Up => {
             let change = if current.state == State::Down {
                 Change::Recovered
@@ -64,8 +75,6 @@ pub fn advance(
 
 #[cfg(test)]
 mod tests {
-    use time::Duration;
-
     use super::*;
 
     const FIRST: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
@@ -83,7 +92,7 @@ mod tests {
     fn success_marks_pending_up_and_clears_a_failure() {
         for current in [progress(State::Pending, 0), progress(State::Up, 1)] {
             assert_eq!(
-                advance(&current, Outcome::Up, FIRST + Duration::MINUTE),
+                advance(&current, Outcome::Up, FIRST + Duration::MINUTE, Some(FIRST)),
                 (progress(State::Up, 0), Change::None),
             );
         }
@@ -93,7 +102,7 @@ mod tests {
     fn first_failure_preserves_state_and_starts_the_streak() {
         for state in [State::Pending, State::Up] {
             assert_eq!(
-                advance(&progress(state, 0), FAILURE, FIRST),
+                advance(&progress(state, 0), FAILURE, FIRST, None),
                 (progress(state, 1), Change::None),
             );
         }
@@ -103,7 +112,12 @@ mod tests {
     fn second_failure_opens_an_incident_at_the_first_failure() {
         for state in [State::Pending, State::Up] {
             assert_eq!(
-                advance(&progress(state, 1), FAILURE, FIRST + Duration::MINUTE),
+                advance(
+                    &progress(state, 1),
+                    FAILURE,
+                    FIRST + Duration::MINUTE,
+                    Some(FIRST)
+                ),
                 (
                     progress(State::Down, 2),
                     Change::Opened {
@@ -118,7 +132,12 @@ mod tests {
     #[test]
     fn continued_failure_only_increments_the_streak() {
         assert_eq!(
-            advance(&progress(State::Down, 2), FAILURE, FIRST + Duration::MINUTE),
+            advance(
+                &progress(State::Down, 2),
+                FAILURE,
+                FIRST + Duration::MINUTE,
+                Some(FIRST)
+            ),
             (progress(State::Down, 3), Change::None),
         );
     }
@@ -129,7 +148,8 @@ mod tests {
             advance(
                 &progress(State::Down, 3),
                 Outcome::Up,
-                FIRST + Duration::MINUTE
+                FIRST + Duration::MINUTE,
+                Some(FIRST),
             ),
             (progress(State::Up, 0), Change::Recovered),
         );
@@ -144,7 +164,12 @@ mod tests {
             progress(State::Down, 3),
         ] {
             assert_eq!(
-                advance(&current, Outcome::Unknown, FIRST + Duration::MINUTE),
+                advance(
+                    &current,
+                    Outcome::Unknown,
+                    FIRST + Duration::MINUTE,
+                    Some(FIRST)
+                ),
                 (current, Change::None),
             );
         }

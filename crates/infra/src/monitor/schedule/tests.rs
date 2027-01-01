@@ -239,6 +239,14 @@ async fn paused_monitors_and_deleted_owners_are_not_claimed(pool: PgPool) {
     assert!(schedule.claim(100).await.unwrap().is_empty());
 }
 
+async fn age_claim(pool: &PgPool, id: Uuid) {
+    sqlx::query("UPDATE monitors SET last_claimed_at = now() - interval '2 hours' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[sqlx::test(migrations = false)]
 async fn stale_results_are_dropped(pool: PgPool) {
     let (schedule, monitors, owner, first_id) = setup(&pool).await;
@@ -247,6 +255,7 @@ async fn stale_results_are_dropped(pool: PgPool) {
     let changed_status = (URL, Some(200));
 
     let first = claim_one(&schedule).await;
+    age_claim(&pool, first_id).await;
     monitors
         .update(
             owner,
@@ -256,6 +265,7 @@ async fn stale_results_are_dropped(pool: PgPool) {
         .await
         .unwrap();
     let after_url_change = claim_one(&schedule).await;
+    age_claim(&pool, first_id).await;
     monitors
         .update(
             owner,
@@ -272,6 +282,7 @@ async fn stale_results_are_dropped(pool: PgPool) {
             .await
             .unwrap()
     );
+    age_claim(&pool, first_id).await;
     monitors.resume(owner, first_id).await.unwrap();
     assert_eq!(claim_one(&schedule).await.monitor_id, first_id);
 
@@ -558,4 +569,119 @@ async fn prune_deletes_old_checks_in_bounded_batches(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(remaining, [recent]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn reclaims_future_schedule_once_and_accepts_a_result_after_clock_rollback(pool: PgPool) {
+    let (schedule, monitors, owner, id) = setup(&pool).await;
+    let old = claim_one(&schedule).await;
+    sqlx::query(
+        "UPDATE monitors SET next_check_at = now() + interval '3 hours',
+                 last_checked_at = now() + interval '2 hours' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let other = PgScheduleRepository::new(pool.clone());
+    let (first, second) = tokio::try_join!(schedule.claim(1), other.claim(1)).unwrap();
+    let mut claims: Vec<_> = first.into_iter().chain(second).collect();
+    assert_eq!(
+        claims.len(),
+        1,
+        "the future schedule must be claimed exactly once"
+    );
+    let at = postgres_timestamp();
+    let due = claims.pop().unwrap();
+    assert!(!other.record(&old, at, &FAILURE).await.unwrap());
+    assert!(
+        !other
+            .record(&due, at + Duration::hours(2), &FAILURE)
+            .await
+            .unwrap()
+    );
+    assert!(schedule.record(&due, at, &FAILURE).await.unwrap());
+    assert!(
+        !other
+            .record(&due, at - Duration::SECOND, &FAILURE)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        monitors.find(owner, id).await.unwrap().0.last_checked_at,
+        Some(at)
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn repeated_edits_and_resumes_preserve_the_ten_second_claim_floor(pool: PgPool) {
+    let (schedule, monitors, owner, id) = setup(&pool).await;
+    claim_one(&schedule).await;
+    for host in ["other.test", "third.test"] {
+        monitors
+            .update(
+                owner,
+                id,
+                &valid_update("monitor", &format!("https://{host}/"), None),
+            )
+            .await
+            .unwrap();
+        monitors.pause(owner, id).await.unwrap();
+        monitors.resume(owner, id).await.unwrap();
+    }
+    let other = PgScheduleRepository::new(pool.clone());
+    assert!(
+        other.claim(1).await.unwrap().is_empty(),
+        "an edit made a just-claimed monitor due"
+    );
+
+    monitors.pause(owner, id).await.unwrap();
+    age_claim(&pool, id).await;
+    monitors.resume(owner, id).await.unwrap();
+    assert_eq!(claim_one(&other).await.monitor_id, id);
+
+    sqlx::query(
+        "UPDATE monitors SET last_claimed_at = now() + interval '2 hours',
+                                        next_check_at = now() + interval '2 hours' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    monitors
+        .update(
+            owner,
+            id,
+            &valid_update("monitor", "https://corrected.test/", None),
+        )
+        .await
+        .unwrap();
+    let is_due: bool =
+        sqlx::query_scalar("SELECT next_check_at <= now() FROM monitors WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(is_due, "edit retained a future schedule");
+    assert_eq!(claim_one(&other).await.monitor_id, id);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_check_gap_starts_a_new_failure_streak(pool: PgPool) {
+    let (schedule, monitors, owner, id) = setup(&pool).await;
+    let due = claim_one(&schedule).await;
+    let at = postgres_timestamp();
+    assert!(
+        schedule
+            .record(&due, at - Duration::hours(3), &FAILURE)
+            .await
+            .unwrap()
+    );
+    assert!(schedule.record(&due, at, &FAILURE).await.unwrap());
+    assert_eq!(
+        monitors.find(owner, id).await.unwrap().0.state,
+        State::Pending
+    );
+    assert_eq!(counts(&pool).await, (2, 0, 0));
 }

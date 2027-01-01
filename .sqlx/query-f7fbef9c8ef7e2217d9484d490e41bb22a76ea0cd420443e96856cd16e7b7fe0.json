@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT alert.id, alert.incident_id, alert.kind, machine.name AS machine,\n                    monitor.name AS monitor, incident.error_kind, incident.status_code,\n                    incident.started_at, incident.ended_at, owner.email\n             FROM alerts AS alert\n             JOIN users AS owner ON owner.id = alert.owner_id\n             JOIN incidents AS incident ON incident.id = alert.incident_id\n             JOIN monitors AS monitor ON monitor.id = incident.monitor_id\n             JOIN machines AS machine ON machine.id = monitor.machine_id\n             WHERE alert.owner_id = $1 AND owner.deleted_at IS NULL\n               AND alert.sent_at IS NULL AND alert.failed_at IS NULL\n               AND alert.created_at >= now() - interval '24 hours'\n               AND (alert.attempts = 0 OR alert.next_attempt_at <= now())\n             ORDER BY alert.created_at, alert.id\n             FOR UPDATE OF alert",
+  "query": "SELECT alert.id, alert.incident_id, alert.kind, machine.name AS machine,\n                    monitor.name AS monitor, incident.error_kind, incident.status_code,\n                    incident.started_at, incident.ended_at, owner.email\n             FROM alerts AS alert\n             JOIN users AS owner ON owner.id = alert.owner_id\n             JOIN incidents AS incident ON incident.id = alert.incident_id\n             JOIN monitors AS monitor ON monitor.id = incident.monitor_id\n             JOIN machines AS machine ON machine.id = monitor.machine_id\n             WHERE alert.owner_id = $1 AND owner.deleted_at IS NULL\n               AND alert.sent_at IS NULL AND alert.failed_at IS NULL\n               AND alert.created_at >= now() - interval '24 hours'\n               AND (alert.attempts = 0 OR alert.next_attempt_at <= now()\n                    OR alert.next_attempt_at > now() + make_interval(mins => $2))\n             ORDER BY alert.created_at, alert.id\n             FOR UPDATE OF alert",
   "describe": {
     "columns": [
       {
@@ -116,7 +116,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Int4"
       ]
     },
     "nullable": [
@@ -132,5 +133,5 @@
       false
     ]
   },
-  "hash": "a0b444e8f72726a88d387ae29e48b26ea2445598f9986f0dc2c6ee09f2d8dfe5"
+  "hash": "f7fbef9c8ef7e2217d9484d490e41bb22a76ea0cd420443e96856cd16e7b7fe0"
 }

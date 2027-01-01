@@ -45,6 +45,7 @@ pub trait MonitorRepository: Send + Sync {
 pub struct DueCheck {
     pub monitor_id: Uuid,
     pub revision: i64,
+    pub claimed_at: OffsetDateTime,
     pub url: String,
     pub expected_status: Option<u16>,
 }
@@ -53,8 +54,8 @@ pub struct DueCheck {
 pub trait ScheduleRepository: Send + Sync {
     async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError>;
 
-    /// `checked_at` is when the probe started.
-    /// Returns false for a missing, paused, or revised monitor or a result no newer than the last check.
+    /// The worker uses the database claim time as `checked_at`.
+    /// Returns false for a missing, paused, or revised monitor or a stale or implausibly future result.
     async fn record(
         &self,
         due: &DueCheck,

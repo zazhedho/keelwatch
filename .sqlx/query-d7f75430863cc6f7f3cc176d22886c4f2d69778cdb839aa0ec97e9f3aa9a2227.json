@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT monitor.id, monitor.machine_id, monitor.name, monitor.url,\n                      monitor.expected_status, monitor.paused, monitor.state,\n                      incident.started_at AS \"down_since?\", monitor.last_checked_at,\n                      monitor.last_latency_ms, uptime.uptime_24h, uptime.uptime_week,\n                      uptime.uptime_month, monitor.created_at, monitor.updated_at\n               FROM monitors AS monitor\n               LEFT JOIN LATERAL (\n                   SELECT started_at FROM incidents\n                   WHERE monitor_id = monitor.id AND ended_at IS NULL\n               ) AS incident ON true\n               JOIN LATERAL (\n                   SELECT\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '24 hours'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '24 hours'\n                        ), 0))::double precision AS uptime_24h,\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '7 days'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '7 days'\n                       ), 0))::double precision AS uptime_week,\n                       (100.0 * count(*) FILTER (WHERE outcome = 'up') /\n                           NULLIF(count(*) FILTER (WHERE outcome IN ('up', 'down')), 0)\n                       )::double precision AS uptime_month\n                   FROM checks\n                   WHERE monitor_id = monitor.id\n                     AND checked_at >= now() - interval '30 days'\n                     AND checked_at <= now()\n               ) AS uptime ON true\n               WHERE monitor.owner_id = $1 AND monitor.id = $2",
+  "query": "WITH page AS MATERIALIZED (\n                   SELECT monitor.*,\n                          CASE\n                              WHEN monitor.paused THEN 3\n                              WHEN monitor.state = 'down' THEN 0\n                              WHEN monitor.state = 'pending' THEN 1\n                              ELSE 2\n                          END AS state_order\n                   FROM monitors AS monitor\n                   WHERE monitor.owner_id = $1\n                     AND ($2::uuid IS NULL OR monitor.machine_id = $2)\n                     AND ($3::text IS NULL OR monitor.state = $3)\n                   ORDER BY state_order, monitor.name, monitor.id\n                   LIMIT $4 OFFSET $5\n               )\n               SELECT monitor.id, monitor.machine_id, monitor.name, monitor.url,\n                      monitor.expected_status, monitor.paused, monitor.state,\n                      incident.started_at AS \"down_since?\", monitor.last_checked_at,\n                      monitor.last_latency_ms, uptime.uptime_24h,\n                      NULL::double precision AS uptime_week,\n                      NULL::double precision AS uptime_month,\n                      monitor.created_at, monitor.updated_at, now() AS \"observed_at!\"\n               FROM page AS monitor\n               LEFT JOIN LATERAL (\n                   SELECT started_at FROM incidents\n                   WHERE monitor_id = monitor.id AND ended_at IS NULL\n               ) AS incident ON true\n               JOIN LATERAL (\n                   SELECT\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '24 hours'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '24 hours'\n                        ), 0))::double precision AS uptime_24h\n                   FROM checks\n                   WHERE monitor_id = monitor.id\n                     AND checked_at >= now() - interval '24 hours'\n                     AND checked_at <= now()\n               ) AS uptime ON true\n               ORDER BY monitor.state_order, monitor.name, monitor.id",
   "describe": {
     "columns": [
       {
@@ -152,12 +152,21 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "ordinal": 15,
+        "name": "observed_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -175,8 +184,9 @@
       null,
       null,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "337fed17f2b40ea3f342c7a9a08ae376d00e36e66d381b01ddc269d925f10e93"
+  "hash": "d7f75430863cc6f7f3cc176d22886c4f2d69778cdb839aa0ec97e9f3aa9a2227"
 }

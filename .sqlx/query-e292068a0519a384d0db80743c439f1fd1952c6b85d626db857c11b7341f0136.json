@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                 SELECT 1 FROM alerts AS alert JOIN users AS owner ON owner.id = alert.owner_id\n                 WHERE owner.deleted_at IS NULL AND alert.sent_at IS NULL AND alert.failed_at IS NULL\n                   AND alert.created_at >= now() - interval '24 hours'\n             ) AS \"waiting!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e292068a0519a384d0db80743c439f1fd1952c6b85d626db857c11b7341f0136"
+}

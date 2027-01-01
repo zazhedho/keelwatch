@@ -3,6 +3,7 @@ use domain::monitor::{Alert, AlertBatch, AlertKind, AlertRepository, ErrorKind, 
 use sqlx::PgPool;
 use uuid::Uuid;
 
+const MAX_BACKOFF_MINUTES: i32 = 60;
 const CLAIM_LOCK: i64 = 0x4b65656c77617463;
 
 pub struct PgAlertRepository {
@@ -35,8 +36,10 @@ impl AlertRepository for PgAlertRepository {
              JOIN users AS owner ON owner.id = alert.owner_id
              WHERE owner.deleted_at IS NULL AND alert.sent_at IS NULL AND alert.failed_at IS NULL
                AND alert.created_at >= now() - interval '24 hours'
-               AND alert.next_attempt_at <= now()
+               AND (alert.next_attempt_at <= now()
+                    OR alert.next_attempt_at > now() + make_interval(mins => $1))
              ORDER BY alert.created_at, alert.id LIMIT 1 FOR SHARE OF owner",
+            MAX_BACKOFF_MINUTES,
         )
         .fetch_optional(&mut *transaction)
         .await
@@ -58,10 +61,12 @@ impl AlertRepository for PgAlertRepository {
              WHERE alert.owner_id = $1 AND owner.deleted_at IS NULL
                AND alert.sent_at IS NULL AND alert.failed_at IS NULL
                AND alert.created_at >= now() - interval '24 hours'
-               AND (alert.attempts = 0 OR alert.next_attempt_at <= now())
+               AND (alert.attempts = 0 OR alert.next_attempt_at <= now()
+                    OR alert.next_attempt_at > now() + make_interval(mins => $2))
              ORDER BY alert.created_at, alert.id
              FOR UPDATE OF alert",
             owner,
+            MAX_BACKOFF_MINUTES,
         )
         .fetch_all(&mut *transaction)
         .await
@@ -76,10 +81,11 @@ impl AlertRepository for PgAlertRepository {
             "UPDATE alerts
              SET attempts = attempts + 1,
                  next_attempt_at = now() + make_interval(
-                     mins => least(2 ^ least(attempts + 1, 6), 60)::int
+                     mins => least(2 ^ least(attempts + 1, 6), $2)::int
                  )
              WHERE id = ANY($1)",
             &ids[..],
+            f64::from(MAX_BACKOFF_MINUTES),
         )
         .execute(&mut *transaction)
         .await
@@ -107,6 +113,19 @@ impl AlertRepository for PgAlertRepository {
             })
             .collect::<Result<Vec<_>, MonitorError>>()?;
         Ok(Some(AlertBatch { email, alerts }))
+    }
+
+    async fn has_waiting(&self) -> Result<bool, MonitorError> {
+        sqlx::query_scalar!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM alerts AS alert JOIN users AS owner ON owner.id = alert.owner_id
+                 WHERE owner.deleted_at IS NULL AND alert.sent_at IS NULL AND alert.failed_at IS NULL
+                   AND alert.created_at >= now() - interval '24 hours'
+             ) AS \"waiting!\"",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(alert_error)
     }
 
     async fn mark_sent(&self, ids: &[Uuid]) -> Result<(), MonitorError> {
@@ -243,6 +262,21 @@ mod tests {
         .await
         .unwrap();
         id
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn reclaims_retries_beyond_the_longest_backoff(pool: PgPool) {
+        let (repository, owner, monitor) = setup(&pool).await;
+        let id = insert_alert(&pool, owner, monitor, 60, 7200, 6, "down").await;
+        let other = PgAlertRepository::new(pool.clone());
+        let (first, second) = tokio::try_join!(repository.claim(), other.claim()).unwrap();
+        let mut claimed = [first, second].into_iter().flatten();
+        assert_eq!(
+            claimed.next().expect("future retry was skipped").alerts[0].id,
+            id
+        );
+        assert!(claimed.next().is_none());
+        assert!(repository.claim().await.unwrap().is_none());
     }
 
     #[sqlx::test(migrations = false)]

@@ -149,8 +149,8 @@ fn parse_url(raw: &str, allow: fn(IpAddr) -> bool) -> Result<Url, FieldError> {
         Some(Host::Ipv4(ip)) if allow(ip.into()) => (),
         Some(Host::Ipv6(ip)) if allow(ip.into()) => (),
         Some(Host::Domain(host)) => {
-            let host = host.trim_end_matches('.');
-            if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+            let host = host.strip_suffix('.').unwrap_or(host);
+            if !host.contains('.') || host.ends_with('.') || host.ends_with(".localhost") {
                 return Err(invalid());
             }
         }
@@ -177,6 +177,17 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+
+    #[test]
+    fn rejects_single_label_dns_names_and_keeps_literal_ips() {
+        let prober = HttpProber::new().unwrap();
+        for url in ["https://printer/", "http://printer./"] {
+            assert_eq!(prober.check_url(url).unwrap_err().code, "invalid_format");
+        }
+        assert!(prober.check_url("https://service.example./").is_ok());
+        assert!(prober.check_url("http://1.1.1.1/").is_ok());
+        assert!(prober.check_url("http://[2606:4700::1111]/").is_ok());
+    }
 
     struct Server {
         addr: SocketAddr,

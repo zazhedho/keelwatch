@@ -24,11 +24,13 @@ returns `404` with message `Server not found`.
 States are `pending`, `up`, and `down`. Lists can filter by machine and state. They order active monitors as down,
 pending, then up, and put paused monitors last; names sort alphabetically within each group. List items include
 `uptime_24h`. Detail responses also include `uptime.day`, `uptime.week`, and `uptime.month`, percentages from 0 to 100.
+Each monitor response includes `observed_at`, the PostgreSQL time of the query.
 An unknown state filter returns `400`. Unknown checks do not enter the uptime denominator. A window with no up or down
 checks returns `null`. Checks and incidents are paginated newest first.
 
-Pausing prevents scheduled checks. Resuming schedules a check immediately. Changing the URL or expected status resets
-the state to pending and schedules a check immediately. Name-only changes keep the current state and schedule. Pausing
+Pausing prevents scheduled checks. Resuming or changing check settings schedules a check as soon as ten seconds have
+elapsed since the last claim. Changing the URL or expected status also resets the state to pending. Name-only changes
+keep the current state and schedule. Pausing
 or changing check settings while down closes the open incident without creating an alert. Deleting a monitor removes
 its checks, incidents, and alerts.
 
@@ -41,7 +43,7 @@ bodies, and headers.
 `infra::monitor` provides `HttpProber`, `HttpConnectivity`, and the public address policy.
 
 The prober accepts HTTP and HTTPS URLs up to 2,048 characters, without credentials. It normalizes URLs,
-removes fragments, and rejects localhost names and special IP addresses. IPv6 permits only `2000::/3`,
+removes fragments, and rejects single-label DNS names, localhost names, and special IP addresses. IPv6 permits only `2000::/3`,
 excluding `2001::/23`, `2001:db8::/32`, `2002::/16`, and `3fff::/20`.
 
 Each connection uses only DNS answers that pass the address policy. Literal hosts receive the same check.
@@ -54,8 +56,9 @@ only the first four indicate a network failure. URLs, response headers, and bodi
 in probe errors.
 
 Connectivity checks probe two public URLs concurrently with five-second deadlines. Any HTTP status from
-either URL means online. A mutex shares both positive and negative results for ten seconds, including
-concurrent callers. The worker asks for this result only after `dns`, `connect`, `tls`, or `timeout` failures.
+either URL means online. Concurrent callers share measurements for up to ten seconds. A cached positive response
+must be newer than the failed probe's start. The worker checks connectivity after `dns`, `connect`, `tls`, or
+`timeout` failures. It logs each offline transition once per instance and rechecks every ten seconds during the outage.
 `CONNECTIVITY_URLS` selects exactly two public HTTP or HTTPS URLs; its defaults are
 `https://www.gstatic.com/generate_204` and `https://cp.cloudflare.com/generate_204`. Relaxed address policies
 exist only in unit tests.
@@ -64,21 +67,27 @@ exist only in unit tests.
 
 `PgScheduleRepository` claims due monitors with PostgreSQL row locks. Each claim advances the next check to
 60 seconds after the claim. Concurrent claimers skip locked monitors. After downtime, an overdue monitor
-is claimed once and starts a new 60-second interval. Paused monitors and monitors whose owners have been
-deleted are skipped.
+is claimed once and starts a new 60-second interval. A scheduled time more than 65 seconds ahead is also
+claimable after a backward clock correction. The recovery claim invalidates earlier claims. Paused monitors and
+monitors whose owners have been deleted are skipped.
 
 Results are recorded if the monitor still exists, is unpaused, and its revision matches the claim. Changing
-the URL or expected status, pausing, or resuming invalidates earlier claims. Results whose probes started at
-or before the last recorded check time are dropped. Each accepted result stores a check and updates the last
-check time and latency. Unknown results keep the current state and failure streak.
+the URL or expected status, pausing, or resuming invalidates earlier claims. The worker records the database's
+claim time as the check time. Results dated at or before the last recorded check time are dropped, unless that
+recorded time is more than a minute ahead of the database clock. Results dated more than a minute ahead of that
+clock are also dropped. Refusals log the monitor
+ID. Each accepted result stores a check and updates the last check time and latency.
 
 Two consecutive failures put a monitor in the down state and open an incident dated to the first failure.
-One success recovers a down monitor and closes its incident. A check, its state update, and any incident
+A gap of more than five minutes between recorded checks starts a new streak for a monitor without an open incident.
+Unknown results within that interval preserve the state and streak. One success recovers a down monitor and closes
+its incident. A check, its state update, and any incident
 and alert changes commit together. New alerts become eligible after 60 seconds. The repository deletes checks
 older than 30 days in batches of 10,000. Each server instance claims no more checks than its available slots.
 `CHECK_CONCURRENCY` sets that limit and defaults to 200, with a minimum of 1. Checks run every second; history
-pruning runs at startup and then hourly. `/workerz` returns 200 after a successful check claim in the last three
-minutes and 503 otherwise.
+pruning runs at startup and then hourly. `/workerz` returns 200 when this instance has successfully polled for
+check claims in the last three minutes and alert delivery is healthy. It returns 503 otherwise. Both statuses
+use the existing response body without diagnostic details.
 
 ## Alert email delivery
 
@@ -88,7 +97,8 @@ transaction advisory lock so concurrent workers cannot split one owner's batch. 
 commits.
 
 Each claim increments attempts and schedules a retry after 2, 4, 8, 16, or 32 minutes, then every 60 minutes. Alerts
-older than 24 hours are marked failed, including alerts for deleted accounts. The mail loop expires old alerts and
+older than 24 hours are marked failed, including alerts for deleted accounts. Retry times beyond the longest
+backoff are eligible after a backward clock correction. The mail loop expires old alerts and
 drains due owner batches every five seconds. A successful send marks every alert in the batch sent. If a down alert and
 its recovery share a batch, the email has one recovery line while both queue rows are marked sent.
 
@@ -96,3 +106,9 @@ Messages are plain text in Indonesian. They include machine and monitor names, t
 recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
 SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS`, and paired `SMTP_USERNAME`/`SMTP_PASSWORD` settings.
 Individual SMTP requests time out after 10 seconds. A whole send is bounded at 30 seconds.
+
+
+Connection, TLS, authentication, and timeout errors start a per-instance alert delivery failure period. After
+15 minutes of unresolved failure with mail waiting, `/workerz` returns 503 and the worker logs the change once.
+Recipient rejection and an idle queue do not start a failure period. A successful send or an empty queue clears
+the period and logs recovery if the worker had marked delivery unhealthy.

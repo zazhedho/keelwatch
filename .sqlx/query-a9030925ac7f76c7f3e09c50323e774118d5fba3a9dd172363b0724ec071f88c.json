@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors\n             WHERE id = $1 AND revision = $2 AND NOT paused\n               AND (last_checked_at IS NULL OR last_checked_at < $3)\n             FOR UPDATE",
+  "query": "SELECT owner_id, state, consecutive_failures, first_failure_at, last_checked_at\n             FROM monitors\n             WHERE id = $1 AND revision = $2 AND NOT paused\n               AND $3 <= now() + interval '1 minute'\n               AND (last_checked_at IS NULL OR last_checked_at < $3\n                    OR last_checked_at > now() + interval '1 minute')\n             FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "first_failure_at"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "last_checked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_checked_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -59,8 +70,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "09e1c234a0c5ce730e4aedff127b1cd9b4f526760a318a413fb8ef5847c6b84c"
+  "hash": "a9030925ac7f76c7f3e09c50323e774118d5fba3a9dd172363b0724ec071f88c"
 }

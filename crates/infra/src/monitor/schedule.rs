@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 use super::postgres::invalid_monitor_data;
 
+pub(super) const CHECK_INTERVAL: f64 = 60.0;
+pub(super) const CLOCK_MARGIN: f64 = 5.0;
+pub(super) const MIN_CLAIM_SPACING: f64 = 10.0;
+
 pub struct PgScheduleRepository {
     pool: PgPool,
 }
@@ -23,17 +27,35 @@ impl PgScheduleRepository {
 impl ScheduleRepository for PgScheduleRepository {
     async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError> {
         sqlx::query!(
-            "UPDATE monitors SET next_check_at = now() + interval '60 seconds'
-             WHERE id IN (
+            "WITH due AS MATERIALIZED (
                  SELECT monitors.id FROM monitors
                  JOIN users ON users.id = monitors.owner_id
                  WHERE monitors.next_check_at <= now() AND NOT monitors.paused
                    AND users.deleted_at IS NULL
                  ORDER BY monitors.next_check_at
                  LIMIT $1 FOR UPDATE OF monitors SKIP LOCKED
+             ), ahead AS (
+                 SELECT monitors.id FROM monitors
+                 JOIN users ON users.id = monitors.owner_id
+                 WHERE monitors.next_check_at > now() + make_interval(secs => $3)
+                   AND NOT monitors.paused AND users.deleted_at IS NULL
+                 ORDER BY monitors.next_check_at
+                 LIMIT ($1 - (SELECT count(*) FROM due)) FOR UPDATE OF monitors SKIP LOCKED
+             ), claimed AS MATERIALIZED (
+                 SELECT id, clock_timestamp() AS claimed_at
+                 FROM (SELECT id FROM due UNION ALL SELECT id FROM ahead) AS locked
              )
-             RETURNING id, revision, url, expected_status",
+             UPDATE monitors SET next_check_at = claimed.claimed_at + make_interval(secs => $2),
+                 last_claimed_at = claimed.claimed_at,
+                 revision = revision + (next_check_at > claimed.claimed_at + make_interval(secs => $3))::int
+             FROM claimed
+             WHERE monitors.id = claimed.id
+               AND (next_check_at <= claimed.claimed_at
+                    OR next_check_at > claimed.claimed_at + make_interval(secs => $3))
+             RETURNING monitors.id, revision, url, expected_status, last_claimed_at AS \"claimed_at!\"",
             limit,
+            CHECK_INTERVAL,
+            CHECK_INTERVAL + CLOCK_MARGIN,
         )
         .fetch_all(&self.pool)
         .await
@@ -43,6 +65,7 @@ impl ScheduleRepository for PgScheduleRepository {
             Ok(DueCheck {
                 monitor_id: row.id,
                 revision: row.revision,
+                claimed_at: row.claimed_at,
                 url: row.url,
                 expected_status: row
                     .expected_status
@@ -62,9 +85,12 @@ impl ScheduleRepository for PgScheduleRepository {
     ) -> Result<bool, MonitorError> {
         let mut transaction = self.pool.begin().await.map_err(schedule_error)?;
         let current = sqlx::query!(
-            "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors
+            "SELECT owner_id, state, consecutive_failures, first_failure_at, last_checked_at
+             FROM monitors
              WHERE id = $1 AND revision = $2 AND NOT paused
-               AND (last_checked_at IS NULL OR last_checked_at < $3)
+               AND $3 <= now() + interval '1 minute'
+               AND (last_checked_at IS NULL OR last_checked_at < $3
+                    OR last_checked_at > now() + interval '1 minute')
              FOR UPDATE",
             due.monitor_id,
             due.revision,
@@ -84,6 +110,7 @@ impl ScheduleRepository for PgScheduleRepository {
             },
             result.outcome,
             checked_at,
+            current.last_checked_at,
         );
         let (outcome, error_kind) = match result.outcome {
             Outcome::Up => ("up", None),
@@ -143,7 +170,7 @@ impl ScheduleRepository for PgScheduleRepository {
             }
             Change::Recovered => {
                 let id = sqlx::query_scalar!(
-                    "UPDATE incidents SET ended_at = $2
+                    "UPDATE incidents SET ended_at = greatest(started_at, $2)
                      WHERE monitor_id = $1 AND ended_at IS NULL RETURNING id",
                     due.monitor_id,
                     checked_at,

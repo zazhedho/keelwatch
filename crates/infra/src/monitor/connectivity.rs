@@ -36,19 +36,25 @@ impl HttpConnectivity {
 
 #[async_trait]
 impl Connectivity for HttpConnectivity {
-    async fn is_online(&self) -> bool {
+    async fn is_online(&self, probe_started: Instant) -> bool {
         let mut cached = self.cached.lock().await;
         if let Some((checked_at, online)) = *cached
             && checked_at.elapsed() < Duration::from_secs(10)
+            && (!online || checked_at > probe_started)
         {
             return online;
         }
-        let (first, second) = tokio::join!(
-            self.prober.probe(&self.urls[0], None),
-            self.prober.probe(&self.urls[1], None),
-        );
-        let online = first.status_code.is_some() || second.status_code.is_some();
-        *cached = Some((Instant::now(), online));
+        let probe = |index: usize| async move {
+            self.prober
+                .probe(&self.urls[index], None)
+                .await
+                .status_code
+                .map(|_| Instant::now())
+        };
+        let (first, second) = tokio::join!(probe(0), probe(1));
+        let positive = first.max(second);
+        let online = positive.is_some();
+        *cached = Some((positive.unwrap_or_else(Instant::now), online));
         online
     }
 }
@@ -120,7 +126,7 @@ mod tests {
             [good.url.clone(), bad.url.clone()],
             [bad.url.clone(), good.url.clone()],
         ] {
-            assert!(connectivity(urls).is_online().await);
+            assert!(connectivity(urls).is_online(Instant::now()).await);
         }
     }
 
@@ -129,10 +135,11 @@ mod tests {
         let first = server("HTTP/1.1 404 Missing\r\nContent-Length: 0\r\n\r\n").await;
         let second = server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
         let check = Arc::new(connectivity([first.url.clone(), second.url.clone()]));
+        let started = Instant::now() - Duration::from_secs(11);
         let mut tasks = Vec::new();
         for _ in 0..50 {
             let check = check.clone();
-            tasks.push(tokio::spawn(async move { check.is_online().await }));
+            tasks.push(tokio::spawn(async move { check.is_online(started).await }));
         }
         for task in tasks {
             assert!(task.await.unwrap());
@@ -143,13 +150,29 @@ mod tests {
             let mut cached = check.cached.lock().await;
             cached.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(9);
         }
-        assert!(check.is_online().await);
+        assert!(check.is_online(started).await);
         assert_eq!(first.hits.load(Ordering::SeqCst), 1);
         {
             let mut cached = check.cached.lock().await;
             cached.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(10);
         }
-        assert!(check.is_online().await);
+        assert!(check.is_online(started).await);
+        assert_eq!(first.hits.load(Ordering::SeqCst), 2);
+        assert_eq!(second.hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_positive_measurement_must_follow_the_failing_probe_start() {
+        let first = server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        let second = server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        let check = connectivity([first.url.clone(), second.url.clone()]);
+        assert!(check.is_online(Instant::now()).await);
+        let failing_probe_started = Instant::now();
+        let (left, right) = tokio::join!(
+            check.is_online(failing_probe_started),
+            check.is_online(failing_probe_started)
+        );
+        assert!(left && right);
         assert_eq!(first.hits.load(Ordering::SeqCst), 2);
         assert_eq!(second.hits.load(Ordering::SeqCst), 2);
     }
@@ -159,8 +182,8 @@ mod tests {
         let first = server("invalid HTTP\r\n\r\n").await;
         let second = server("invalid HTTP\r\n\r\n").await;
         let check = connectivity([first.url.clone(), second.url.clone()]);
-        assert!(!check.is_online().await);
-        assert!(!check.is_online().await);
+        assert!(!check.is_online(Instant::now()).await);
+        assert!(!check.is_online(Instant::now()).await);
         assert_eq!(first.hits.load(Ordering::SeqCst), 1);
         assert_eq!(second.hits.load(Ordering::SeqCst), 1);
     }

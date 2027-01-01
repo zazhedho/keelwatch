@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use async_trait::async_trait;
 
 use crate::shared::FieldError;
@@ -13,5 +15,5 @@ pub trait Prober: Send + Sync {
 
 #[async_trait]
 pub trait Connectivity: Send + Sync {
-    async fn is_online(&self) -> bool;
+    async fn is_online(&self, probe_started: Instant) -> bool;
 }

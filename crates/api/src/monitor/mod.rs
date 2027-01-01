@@ -169,6 +169,16 @@ mod tests {
 
         let detail = send(&app, get(&uri)).await;
         assert_eq!(detail.status, 200);
+        let observed_at = detail.body["data"]["observed_at"]
+            .as_str()
+            .expect("a detail response must include the server observation time");
+        assert!(
+            time::OffsetDateTime::parse(
+                observed_at,
+                &time::format_description::well_known::Rfc3339
+            )
+            .is_ok()
+        );
         assert_eq!(
             detail.body["data"]["uptime"],
             json!({"day": null, "week": null, "month": null})

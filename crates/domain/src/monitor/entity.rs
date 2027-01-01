@@ -81,6 +81,7 @@ pub struct Monitor {
     pub state: State,
     pub down_since: Option<OffsetDateTime>,
     pub last_checked_at: Option<OffsetDateTime>,
+    pub observed_at: OffsetDateTime,
     pub last_latency_ms: Option<i32>,
     pub uptime_24h: Option<f64>,
     pub created_at: OffsetDateTime,

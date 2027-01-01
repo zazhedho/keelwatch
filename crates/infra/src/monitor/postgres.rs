@@ -8,6 +8,8 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::schedule::{CLOCK_MARGIN, MIN_CLAIM_SPACING};
+
 pub struct PgMonitorRepository {
     pool: PgPool,
 }
@@ -28,7 +30,7 @@ impl PgMonitorRepository {
                       monitor.expected_status, monitor.paused, monitor.state,
                       incident.started_at AS "down_since?", monitor.last_checked_at,
                       monitor.last_latency_ms, uptime.uptime_24h, uptime.uptime_week,
-                      uptime.uptime_month, monitor.created_at, monitor.updated_at
+                      uptime.uptime_month, monitor.created_at, monitor.updated_at, now() AS "observed_at!"
                FROM monitors AS monitor
                LEFT JOIN LATERAL (
                    SELECT started_at FROM incidents
@@ -75,6 +77,7 @@ struct MonitorRow {
     state: String,
     down_since: Option<OffsetDateTime>,
     last_checked_at: Option<OffsetDateTime>,
+    observed_at: OffsetDateTime,
     last_latency_ms: Option<i32>,
     uptime_24h: Option<f64>,
     uptime_week: Option<f64>,
@@ -101,6 +104,7 @@ impl MonitorRow {
             state,
             down_since: self.down_since,
             last_checked_at: self.last_checked_at,
+            observed_at: self.observed_at,
             last_latency_ms: self.last_latency_ms,
             uptime_24h: self.uptime_24h,
             created_at: self.created_at,
@@ -210,7 +214,7 @@ impl MonitorRepository for PgMonitorRepository {
                       monitor.last_latency_ms, uptime.uptime_24h,
                       NULL::double precision AS uptime_week,
                       NULL::double precision AS uptime_month,
-                      monitor.created_at, monitor.updated_at
+                      monitor.created_at, monitor.updated_at, now() AS "observed_at!"
                FROM page AS monitor
                LEFT JOIN LATERAL (
                    SELECT started_at FROM incidents
@@ -288,20 +292,25 @@ impl MonitorRepository for PgMonitorRepository {
                 "UPDATE monitors
                  SET name = $3, url = $4, expected_status = $5, revision = revision + 1,
                      state = 'pending', consecutive_failures = 0, first_failure_at = NULL,
-                     next_check_at = now(), updated_at = now()
+                     next_check_at = greatest(statement_timestamp(), CASE
+                         WHEN last_claimed_at <= statement_timestamp() + make_interval(secs => $6)
+                         THEN last_claimed_at + make_interval(secs => $7)
+                     END), updated_at = now()
                  WHERE owner_id = $1 AND id = $2",
                 owner,
                 id,
                 input.name(),
                 input.url(),
                 expected_status,
+                CLOCK_MARGIN,
+                MIN_CLAIM_SPACING,
             )
             .execute(&mut *transaction)
             .await
             .map_err(monitor_error)?;
             if current.state == "down" {
                 sqlx::query!(
-                    "UPDATE incidents SET ended_at = now()
+                    "UPDATE incidents SET ended_at = greatest(started_at, now())
                      WHERE monitor_id = $2 AND ended_at IS NULL
                        AND EXISTS (SELECT 1 FROM monitors WHERE id = $2 AND owner_id = $1)",
                     owner,
@@ -370,7 +379,7 @@ impl MonitorRepository for PgMonitorRepository {
             .map_err(monitor_error)?;
             if current.state == "down" {
                 sqlx::query!(
-                    "UPDATE incidents SET ended_at = now()
+                    "UPDATE incidents SET ended_at = greatest(started_at, now())
                      WHERE monitor_id = $2 AND ended_at IS NULL
                        AND EXISTS (SELECT 1 FROM monitors WHERE id = $2 AND owner_id = $1)",
                     owner,
@@ -401,10 +410,15 @@ impl MonitorRepository for PgMonitorRepository {
             sqlx::query!(
                 "UPDATE monitors
                  SET paused = false, revision = revision + 1,
-                     next_check_at = now(), updated_at = now()
+                     next_check_at = greatest(statement_timestamp(), CASE
+                         WHEN last_claimed_at <= statement_timestamp() + make_interval(secs => $3)
+                         THEN last_claimed_at + make_interval(secs => $4)
+                     END), updated_at = now()
                  WHERE owner_id = $1 AND id = $2",
                 owner,
                 id,
+                CLOCK_MARGIN,
+                MIN_CLAIM_SPACING,
             )
             .execute(&mut *transaction)
             .await

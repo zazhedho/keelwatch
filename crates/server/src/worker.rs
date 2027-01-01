@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant as ProbeInstant};
 
 use domain::monitor::{
     AlertRepository, CheckResult, Connectivity, Outcome, Prober, ScheduleRepository,
 };
-use infra::mail::SmtpSender;
-use time::OffsetDateTime;
+use infra::mail::{MailSendError, SmtpSender};
 use tokio::sync::watch;
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::Instant;
@@ -20,36 +19,141 @@ pub struct WorkerParts {
     pub concurrency: usize,
 }
 
+const MAIL_FAILURE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Clone, Default)]
-pub struct Heartbeat(Arc<Mutex<Option<Instant>>>);
+pub struct Heartbeat(Arc<Mutex<WorkerHealth>>);
+
+#[derive(Default)]
+struct WorkerHealth {
+    last_claim: Option<Instant>,
+    mail_failure_since: Option<Instant>,
+    mail_unhealthy: bool,
+}
+
+impl WorkerHealth {
+    fn refresh_mail_status(&mut self) {
+        let unhealthy = self
+            .mail_failure_since
+            .is_some_and(|since| since.elapsed() >= MAIL_FAILURE_LIMIT);
+        if unhealthy && !self.mail_unhealthy {
+            tracing::warn!("alert email delivery unhealthy");
+        } else if !unhealthy && self.mail_unhealthy {
+            tracing::info!("alert email delivery healthy");
+        }
+        self.mail_unhealthy = unhealthy;
+    }
+}
 
 impl Heartbeat {
     pub fn beat(&self) {
-        if let Ok(mut last) = self.0.lock() {
-            *last = Some(Instant::now());
+        if let Ok(mut health) = self.0.lock() {
+            health.last_claim = Some(Instant::now());
         }
     }
 
     pub fn is_recent(&self) -> bool {
-        self.0.lock().is_ok_and(|last| {
-            last.is_some_and(|checked_at| {
-                Instant::now().duration_since(checked_at) < Duration::from_secs(180)
-            })
+        self.0.lock().is_ok_and(|health| {
+            !health.mail_unhealthy
+                && health
+                    .last_claim
+                    .is_some_and(|checked_at| checked_at.elapsed() < Duration::from_secs(180))
         })
+    }
+
+    fn watch_mail(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|health| health.mail_failure_since.is_some())
+    }
+
+    fn mail_result(&self, result: &Result<(), MailSendError>) {
+        if let Ok(mut health) = self.0.lock() {
+            match result {
+                Ok(()) => health.mail_failure_since = None,
+                Err(
+                    MailSendError::Connection
+                    | MailSendError::Tls
+                    | MailSendError::Authentication
+                    | MailSendError::Timeout,
+                ) => {
+                    health.mail_failure_since.get_or_insert_with(Instant::now);
+                }
+                Err(_) => {}
+            }
+            health.refresh_mail_status();
+        }
+    }
+
+    fn mail_queue(&self, empty: bool) {
+        if let Ok(mut health) = self.0.lock() {
+            if empty {
+                health.mail_failure_since = None;
+            }
+            health.refresh_mail_status();
+        }
+    }
+}
+
+struct ConnectivityWatch {
+    source: Arc<dyn Connectivity>,
+    offline: tokio::sync::Mutex<bool>,
+}
+
+impl ConnectivityWatch {
+    fn new(source: Arc<dyn Connectivity>) -> Self {
+        Self {
+            source,
+            offline: tokio::sync::Mutex::new(false),
+        }
+    }
+
+    async fn observe(&self, probe_started: Option<ProbeInstant>) -> bool {
+        let mut offline = self.offline.lock().await;
+        if probe_started.is_none() && !*offline {
+            return true;
+        }
+        let online = self
+            .source
+            .is_online(probe_started.unwrap_or_else(ProbeInstant::now))
+            .await;
+        if !online && !*offline {
+            tracing::warn!("monitor connectivity lost; network failures count as unknown");
+        } else if online && *offline {
+            tracing::info!("monitor connectivity restored");
+        }
+        *offline = !online;
+        online
+    }
+}
+
+async fn connectivity_loop(connectivity: Arc<ConnectivityWatch>, mut stop: watch::Receiver<bool>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(10));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = wait_for_stop(&mut stop) => return,
+            _ = async {
+                ticker.tick().await;
+                connectivity.observe(None).await;
+            } => {}
+        }
     }
 }
 
 pub async fn run(parts: WorkerParts, heartbeat: Heartbeat, stop: watch::Receiver<bool>) {
     let mut loops = JoinSet::new();
+    let connectivity = Arc::new(ConnectivityWatch::new(parts.connectivity));
+    loops.spawn(connectivity_loop(connectivity.clone(), stop.clone()));
     loops.spawn(check_loop(
         parts.schedule.clone(),
         parts.prober,
-        parts.connectivity,
+        connectivity,
         parts.concurrency,
-        heartbeat,
+        heartbeat.clone(),
         stop.clone(),
     ));
-    loops.spawn(mail_loop(parts.alerts, parts.mail, stop.clone()));
+    loops.spawn(mail_loop(parts.alerts, parts.mail, heartbeat, stop.clone()));
     loops.spawn(prune_loop(parts.schedule, stop.clone()));
     while let Some(result) = loops.join_next().await {
         if !*stop.borrow() {
@@ -71,7 +175,7 @@ pub async fn run(parts: WorkerParts, heartbeat: Heartbeat, stop: watch::Receiver
 async fn check_loop(
     schedule: Arc<dyn ScheduleRepository>,
     prober: Arc<dyn Prober>,
-    connectivity: Arc<dyn Connectivity>,
+    connectivity: Arc<ConnectivityWatch>,
     concurrency: usize,
     heartbeat: Heartbeat,
     mut stop: watch::Receiver<bool>,
@@ -126,13 +230,13 @@ async fn check_loop(
 async fn check_one(
     schedule: Arc<dyn ScheduleRepository>,
     prober: Arc<dyn Prober>,
-    connectivity: Arc<dyn Connectivity>,
+    connectivity: Arc<ConnectivityWatch>,
     due: domain::monitor::DueCheck,
 ) {
-    let checked_at = OffsetDateTime::now_utc();
+    let probe_started = ProbeInstant::now();
     let mut result = prober.probe(&due.url, due.expected_status).await;
     if matches!(result.outcome, Outcome::Down(error) if error.is_network())
-        && !connectivity.is_online().await
+        && !connectivity.observe(Some(probe_started)).await
     {
         result = CheckResult {
             outcome: Outcome::Unknown,
@@ -140,8 +244,12 @@ async fn check_one(
             latency_ms: None,
         };
     }
-    if schedule.record(&due, checked_at, &result).await.is_err() {
-        tracing::error!(monitor_id = %due.monitor_id, reason = "record_failed", "monitor check record failed");
+    match schedule.record(&due, due.claimed_at, &result).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(monitor_id = %due.monitor_id, "monitor check result refused"),
+        Err(_) => {
+            tracing::error!(monitor_id = %due.monitor_id, reason = "record_failed", "monitor check record failed")
+        }
     }
 }
 
@@ -163,6 +271,7 @@ fn log_check_result(result: Result<(Id, ()), JoinError>, monitor_ids: &mut HashM
 async fn mail_loop(
     alerts: Arc<dyn AlertRepository>,
     mail: Arc<SmtpSender>,
+    heartbeat: Heartbeat,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -190,7 +299,21 @@ async fn mail_loop(
             }
             let batch = match alerts.claim().await {
                 Ok(Some(batch)) => batch,
-                Ok(None) => break,
+                Ok(None) => {
+                    if heartbeat.watch_mail() {
+                        match alerts.has_waiting().await {
+                            Ok(waiting) => heartbeat.mail_queue(!waiting),
+                            Err(_) => {
+                                heartbeat.mail_queue(false);
+                                tracing::error!(
+                                    reason = "alert_waiting_failed",
+                                    "alert queue status failed"
+                                );
+                            }
+                        }
+                    }
+                    break;
+                }
                 Err(_) => {
                     tracing::error!(reason = "alert_claim_failed", "alert claim failed");
                     break;
@@ -202,7 +325,9 @@ async fn mail_loop(
                 .map(|alert| alert.id)
                 .collect::<Vec<_>>();
             let (subject, body) = crate::alerts::alert_email(&batch.alerts);
-            if mail.send(&batch.email, &subject, body).await.is_err() {
+            let result = mail.send(&batch.email, &subject, body).await;
+            heartbeat.mail_result(&result);
+            if result.is_err() {
                 tracing::error!(alert_ids = ?ids, reason = "send_failed", "alert email failed");
                 if *stop.borrow() {
                     return;
@@ -365,6 +490,7 @@ mod tests {
         claims_after_expire: Mutex<Vec<usize>>,
         marked: Mutex<Vec<Vec<Uuid>>>,
         panic_claim: AtomicBool,
+        waiting: AtomicBool,
     }
 
     impl FakeAlerts {
@@ -376,6 +502,7 @@ mod tests {
                 claims_after_expire: Mutex::new(Vec::new()),
                 marked: Mutex::new(Vec::new()),
                 panic_claim: AtomicBool::new(false),
+                waiting: AtomicBool::new(false),
             })
         }
 
@@ -408,6 +535,10 @@ mod tests {
                 panic!("test alert claim panic");
             }
             Ok(self.batches.lock().unwrap().pop_front().flatten())
+        }
+
+        async fn has_waiting(&self) -> Result<bool, MonitorError> {
+            Ok(self.waiting.load(Ordering::SeqCst))
         }
 
         async fn mark_sent(&self, ids: &[Uuid]) -> Result<(), MonitorError> {
@@ -494,14 +625,14 @@ mod tests {
     }
 
     struct FakeConnectivity {
-        online: bool,
+        online: AtomicBool,
         calls: AtomicUsize,
     }
 
     impl FakeConnectivity {
         fn new(online: bool) -> Arc<Self> {
             Arc::new(Self {
-                online,
+                online: AtomicBool::new(online),
                 calls: AtomicUsize::new(0),
             })
         }
@@ -509,9 +640,9 @@ mod tests {
 
     #[async_trait]
     impl Connectivity for FakeConnectivity {
-        async fn is_online(&self) -> bool {
+        async fn is_online(&self, _probe_started: std::time::Instant) -> bool {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.online
+            self.online.load(Ordering::SeqCst)
         }
     }
 
@@ -519,6 +650,7 @@ mod tests {
         DueCheck {
             monitor_id: Uuid::from_u128(index as u128 + 1),
             revision: 0,
+            claimed_at: OffsetDateTime::UNIX_EPOCH,
             url: format!("https://monitor-{index}.example.test/private-token"),
             expected_status: None,
         }
@@ -583,6 +715,113 @@ mod tests {
             tokio::task::yield_now().await;
         }
         panic!("condition did not become true");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn real_worker_records_offline_then_online_and_drops_a_deleted_monitor(
+        pool: sqlx::PgPool,
+    ) {
+        use infra::monitor::PgScheduleRepository;
+        use tracing::instrument::WithSubscriber;
+
+        authkit::migrate(&pool).await.unwrap();
+        infra::database::migrate(&pool).await.unwrap();
+        let (owner, machine, monitor) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO users (id, name, email, password_hash, role_id)
+                     VALUES ($1, 'User', 'worker@example.test', 'unused', $2)",
+        )
+        .bind(owner)
+        .bind(authkit::role::USER)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO machines (id, owner_id, name, note) VALUES ($1, $2, 'Test', '')")
+            .bind(machine)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO monitors (id, owner_id, machine_id, name, url)
+                     VALUES ($1, $2, $3, 'Monitor', 'https://example.test/private-token')",
+        )
+        .bind(monitor)
+        .bind(owner)
+        .bind(machine)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let schedule = Arc::new(PgScheduleRepository::new(pool.clone()));
+        let prober = FakeProber::new(result(Outcome::Down(ErrorKind::Connect)), Duration::ZERO);
+        let connectivity = FakeConnectivity::new(false);
+        let watch = Arc::new(super::ConnectivityWatch::new(connectivity.clone()));
+        let logs = crate::test_logs::Capture::default();
+        async {
+            for expected in ["unknown", "unknown", "down"] {
+                connectivity
+                    .online
+                    .store(expected == "down", Ordering::SeqCst);
+                sqlx::query("UPDATE monitors SET next_check_at = now() WHERE id = $1")
+                    .bind(monitor)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let due = schedule.claim(1).await.unwrap().pop().unwrap();
+                super::check_one(schedule.clone(), prober.clone(), watch.clone(), due).await;
+                let (outcome, checked_at, claimed_at): (String, OffsetDateTime, OffsetDateTime) =
+                    sqlx::query_as(
+                        "SELECT checks.outcome, checks.checked_at, monitors.last_claimed_at
+                         FROM checks JOIN monitors ON monitors.id = checks.monitor_id
+                         WHERE monitor_id = $1 ORDER BY checked_at DESC LIMIT 1",
+                    )
+                    .bind(monitor)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    checked_at, claimed_at,
+                    "use the database clock for the check"
+                );
+                assert_eq!(outcome, expected);
+            }
+
+            sqlx::query("UPDATE monitors SET next_check_at = now() WHERE id = $1")
+                .bind(monitor)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let due = schedule.claim(1).await.unwrap().pop().unwrap();
+            let gate = Arc::new(Notify::new());
+            let prober = FakeProber::gated(result(Outcome::Up), gate.clone());
+            let delete = async {
+                until(|| prober.active.load(Ordering::SeqCst) == 1).await;
+                sqlx::query("DELETE FROM monitors WHERE id = $1")
+                    .bind(monitor)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                gate.notify_one();
+            };
+            tokio::join!(
+                super::check_one(schedule.clone(), prober.clone(), watch.clone(), due),
+                delete
+            );
+        }
+        .with_subscriber(logs.subscriber())
+        .await;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checks WHERE monitor_id = $1")
+            .bind(monitor)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        let events = logs.text();
+        assert_eq!(events.matches("monitor connectivity lost").count(), 1);
+        assert_eq!(events.matches("monitor connectivity restored").count(), 1);
+        assert_eq!(events.matches("monitor check result refused").count(), 1);
+        assert!(!events.contains("private-token"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -854,6 +1093,69 @@ mod tests {
         release.notify_one();
         task.await.unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn smtp_success_clears_health_failure_and_recipient_rejection_cannot_start_one() {
+        use infra::mail::MailSendError;
+        use tracing::instrument::WithSubscriber;
+
+        let heartbeat = Heartbeat::default();
+        let logs = crate::test_logs::Capture::default();
+        async {
+            heartbeat.mail_result(&Err(MailSendError::Rejected));
+            tokio::time::advance(super::MAIL_FAILURE_LIMIT).await;
+            heartbeat.mail_queue(false);
+            heartbeat.beat();
+            assert!(heartbeat.is_recent());
+
+            heartbeat.mail_result(&Err(MailSendError::Authentication));
+            tokio::time::advance(super::MAIL_FAILURE_LIMIT).await;
+            heartbeat.mail_queue(false);
+            heartbeat.mail_result(&Err(MailSendError::Timeout));
+            heartbeat.beat();
+            assert!(!heartbeat.is_recent());
+            heartbeat.mail_result(&Ok(()));
+            assert!(heartbeat.is_recent());
+            heartbeat.mail_result(&Ok(()));
+        }
+        .with_subscriber(logs.subscriber())
+        .await;
+        let events = logs.text();
+        assert_eq!(events.matches("alert email delivery unhealthy").count(), 1);
+        assert_eq!(events.matches("alert email delivery healthy").count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sustained_transport_failure_marks_worker_unhealthy_until_queue_empties() {
+        let alerts = FakeAlerts::one_batch(AlertBatch {
+            email: "first@example.test".to_owned(),
+            alerts: vec![test_alert(19)],
+        });
+        alerts.waiting.store(true, Ordering::SeqCst);
+        let schedule = FakeSchedule::due(0);
+        let (task, stop, heartbeat) = start(parts(
+            schedule.clone(),
+            alerts.clone(),
+            FakeProber::new(result(Outcome::Up), Duration::ZERO),
+            FakeConnectivity::new(true),
+            mail(1),
+            1,
+        ));
+        until(|| alerts.claims.load(Ordering::SeqCst) >= 2).await;
+        assert!(heartbeat.is_recent());
+        tokio::time::sleep(Duration::from_secs(15 * 60 + 5)).await;
+        let claims = schedule.claims.load(Ordering::SeqCst);
+        until(|| schedule.claims.load(Ordering::SeqCst) > claims).await;
+        assert!(
+            !heartbeat.is_recent(),
+            "SMTP has failed for over 15 minutes"
+        );
+        alerts.waiting.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        until(|| heartbeat.is_recent()).await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
