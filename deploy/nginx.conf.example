@@ -66,6 +66,12 @@ server {
         proxy_pass http://127.0.0.1:18090;
     }
 
+    location = /reset-password {
+        # nginx includes the original query in upstream errors.
+        error_log /dev/null;
+        proxy_pass http://127.0.0.1:18090;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:18090;
     }
