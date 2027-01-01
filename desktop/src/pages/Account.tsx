@@ -42,38 +42,40 @@ export function Account({ gate, profile }: { gate: SessionGate; profile: Profile
   const endError = endSession.error ?? endOthers.error;
 
   return <>
-    <div className="sheet">
-      <div className="setting-row">
-        <div><h2>{profile.name}</h2><p>{profile.email}</p></div>
-        <button className="button button--small" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? t.settings.signingOut : t.settings.signOut}</button>
+    <div className="account-cards">
+      <div className="sheet">
+        <div className="setting-row">
+          <div><h2>{profile.name}</h2><p>{profile.email}</p></div>
+          <button className="button button--small" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? t.settings.signingOut : t.settings.signOut}</button>
+        </div>
+        {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
+        <div className="setting-row">
+          <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
+          <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => { if (language !== current) saveLanguage.mutate(language); }} />
+        </div>
+        {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
+        <div className="setting-row">
+          <div><h2>{t.settings.password}</h2><p>{t.settings.passwordHint}</p></div>
+          <button className="button button--small" type="button" aria-label={t.settings.changePassword} onClick={() => { setPasswordChanged(false); setChangingPassword(true); }}>{t.settings.change}</button>
+        </div>
+        {passwordChanged && <Notice tone="info">{t.settings.passwordChanged}</Notice>}
       </div>
-      {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
-      <div className="setting-row">
-        <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
-        <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => { if (language !== current) saveLanguage.mutate(language); }} />
-      </div>
-      {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
-      <div className="setting-row">
-        <div><h2>{t.settings.password}</h2><p>{t.settings.passwordHint}</p></div>
-        <button className="button button--small" type="button" aria-label={t.settings.changePassword} onClick={() => { setPasswordChanged(false); setChangingPassword(true); }}>{t.settings.change}</button>
-      </div>
-      {passwordChanged && <Notice tone="info">{t.settings.passwordChanged}</Notice>}
+      <section className="sheet" aria-labelledby="sessions-title">
+        <div className="section-heading"><h2 id="sessions-title">{t.settings.devices}</h2>{sessions.data?.some((session) => !session.current) && <button className="text-button" type="button" disabled={ending} onClick={() => endOthers.mutate()}>{t.settings.endOthers}</button>}</div>
+        {sessions.isPending && <p className="loading-line">{t.settings.devicesLoading}</p>}
+        {sessions.isError && !sessions.data && <><Notice>{formError(t, sessions.error) ?? t.settings.devicesFailed}</Notice><button className="button" type="button" onClick={() => void sessions.refetch()}>{t.common.retry}</button></>}
+        {sessions.error && sessions.data && <DataTimestamp updatedAt={sessions.dataUpdatedAt} error={sessions.error} />}
+        {endError && <Notice>{formError(t, endError) ?? t.settings.endFailed}</Notice>}
+        {sessions.data?.length === 0 && <p className="empty-inline">{t.settings.devicesEmpty}</p>}
+        {sessions.data?.map((session) => {
+          const device = session.user_agent || t.settings.otherDevice;
+          return <article className="setting-row" key={session.id}>
+            <div><h3>{session.current ? t.settings.thisDevice : device}</h3><p>{session.ip}</p><p>{t.settings.deviceTimes(format.dateTime(session.login_at), format.dateTime(session.last_activity))}</p></div>
+            {!session.current && <button className="button button--small" type="button" disabled={ending} aria-label={t.settings.endSession(device)} onClick={() => endSession.mutate(session)}>{t.settings.endSessionShort}</button>}
+          </article>;
+        })}
+      </section>
     </div>
-    <section className="sheet" aria-labelledby="sessions-title">
-      <div className="section-heading"><h2 id="sessions-title">{t.settings.devices}</h2>{sessions.data?.some((session) => !session.current) && <button className="text-button" type="button" disabled={ending} onClick={() => endOthers.mutate()}>{t.settings.endOthers}</button>}</div>
-      {sessions.isPending && <p className="loading-line">{t.settings.devicesLoading}</p>}
-      {sessions.isError && !sessions.data && <><Notice>{formError(t, sessions.error) ?? t.settings.devicesFailed}</Notice><button className="button" type="button" onClick={() => void sessions.refetch()}>{t.common.retry}</button></>}
-      {sessions.error && sessions.data && <DataTimestamp updatedAt={sessions.dataUpdatedAt} error={sessions.error} />}
-      {endError && <Notice>{formError(t, endError) ?? t.settings.endFailed}</Notice>}
-      {sessions.data?.length === 0 && <p className="empty-inline">{t.settings.devicesEmpty}</p>}
-      {sessions.data?.map((session) => {
-        const device = session.user_agent || t.settings.otherDevice;
-        return <article className="setting-row" key={session.id}>
-          <div><h3>{session.current ? t.settings.thisDevice : device}</h3><p>{session.ip}</p><p>{t.settings.deviceTimes(format.dateTime(session.login_at), format.dateTime(session.last_activity))}</p></div>
-          {!session.current && <button className="button button--small" type="button" disabled={ending} aria-label={t.settings.endSession(device)} onClick={() => endSession.mutate(session)}>{t.settings.endSessionShort}</button>}
-        </article>;
-      })}
-    </section>
     {changingPassword && <PasswordDialog gate={gate} onClose={() => setChangingPassword(false)} onSaved={() => { setChangingPassword(false); setPasswordChanged(true); void refreshSessions(); }} />}
   </>;
 }

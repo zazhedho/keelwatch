@@ -232,7 +232,8 @@ p { line-height: 1.5; }
 
 .notice { margin: var(--space-4) 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-small); color: var(--color-notice); background: var(--color-notice-surface); overflow-wrap: anywhere; }
 .notice--info { color: var(--color-muted); background: var(--color-soft); }
-.page--narrow > .sheet { max-width: 48rem; }
+.account-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); align-items: start; gap: var(--space-4); }
+.account-cards > .sheet { min-width: 0; margin-bottom: 0; }
 .back-button { margin-bottom: var(--space-3); font-weight: 600; }
 .floating-notices { position: fixed; inset: auto 0 var(--space-5); z-index: 1; display: grid; gap: var(--space-2); width: fit-content; max-width: calc(100% - 2rem); margin: 0 auto; }
 .floating-notices .notice { margin: 0; box-shadow: var(--shadow-raised); }

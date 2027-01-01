@@ -13,7 +13,7 @@ export function Settings({ gate, profile }: { gate: SessionGate; profile: Profil
   const canSeeUsers = can(profile, "users:list") || can(profile, "users:create");
   const current = canSeeUsers ? tab : "account";
   return (
-    <section className="page page--narrow">
+    <section className="page">
       <div className="band">
         <header className="page-heading"><h1 tabIndex={-1}>{t.settings.title}</h1></header>
         {canSeeUsers && <nav className="tabs" aria-label={t.settings.title}>
