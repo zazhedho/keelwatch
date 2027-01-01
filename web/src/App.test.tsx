@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
@@ -9,7 +10,11 @@ import { LanguageProvider } from "./lib/i18n";
 import { apiError, clearFetch, envelope, installFetch, machine, machineId, monitor, monitorId, page, profile, serviceRows, signedIn, signedOut, type Monitor, type Payload } from "./testing";
 
 // These tests read the Indonesian texts; interface.test.tsx covers English and switching.
-beforeEach(() => localStorage.setItem("keelwatch.language", "id"));
+beforeEach(() => {
+  localStorage.setItem("keelwatch.language", "id");
+  window.history.replaceState(null, "", "/");
+  window.scrollTo = vi.fn();
+});
 
 afterEach(() => {
   cleanup();
@@ -55,7 +60,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${String(requestPath)}`);
     });
     render(<App />);
-    await screen.findByRole("button", { name: "Checked" });
+    await screen.findByRole("link", { name: "Checked" });
     expect(serviceRows()).toEqual(["Checked: Menunggu hasil cek", "New: Menunggu cek pertama"]);
   });
 
@@ -87,12 +92,12 @@ describe("desktop screens", () => {
     expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     expect(serviceRows()[0]).toBe("API: Mati");
     expect(screen.getByText("1 hidup, 2 tidak pasti, 1 menunggu hasil cek.")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "VPS Utama" }));
-    await screen.findByRole("button", { name: "Stale" });
+    await user.click(screen.getByRole("link", { name: "VPS Utama" }));
+    await screen.findByRole("link", { name: "Stale" });
     expect(serviceRows()).toEqual(["API: Mati", "No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
-    await user.click(screen.getByRole("button", { name: "Stale" }));
+    await user.click(screen.getByRole("link", { name: "Stale" }));
     expect(await screen.findByRole("heading", { name: "Stale" })).toBeTruthy();
-    expect(screen.getByText("Tidak pasti")).toBeTruthy();
+    expect(screen.getAllByText("Tidak pasti").length).toBeGreaterThan(0);
   });
 
   it("shows login errors in Indonesian and keeps the submitted address", async () => {
@@ -177,6 +182,133 @@ describe("desktop screens", () => {
     expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
   });
 
+  it("opens a service address before and after login", async () => {
+    window.history.replaceState(null, "", `/services/${monitorId}`);
+    installFetch((path) => {
+      if (path === "/api/auth/me") return envelope(profile());
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor({ name: "Direct service" }), uptime: { day: 99, week: 99, month: 99 } });
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      if (path === "/api/settings") return envelope({ language: "id" });
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Direct service" })).toBeTruthy();
+    expect(window.location.pathname).toBe(`/services/${monitorId}`);
+  });
+
+  it("keeps a requested service address through login", async () => {
+    window.history.replaceState(null, "", `/services/${monitorId}`);
+    let loggedIn = false;
+    installFetch((path) => {
+      if (path === "/api/auth/me") return loggedIn ? envelope(profile()) : apiError(401, "unauthorized");
+      if (path === "/api/auth/web/login") { loggedIn = true; return envelope(undefined); }
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor({ name: "Direct service" }), uptime: { day: 99, week: 99, month: 99 } });
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      if (path === "/api/settings") return envelope({ language: "id" });
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("Email"), "rani@example.test");
+    await user.type(screen.getByLabelText("Password"), "StrongPass#9");
+    await user.click(screen.getByRole("button", { name: "Masuk" }));
+    expect(await screen.findByRole("heading", { name: "Direct service" })).toBeTruthy();
+    expect(window.location.pathname).toBe(`/services/${monitorId}`);
+  });
+
+  it("uses links for card navigation and leaves modified clicks to the browser", async () => {
+    signedIn((requestPath) => {
+      const path = String(requestPath);
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      if (path.startsWith("/api/monitors?")) return page([monitor()]);
+      return envelope(undefined);
+    });
+    render(<App />);
+    const card = await screen.findByRole("link", { name: "API" });
+    fireEvent.click(card, { metaKey: true });
+    expect(window.location.pathname).toBe("/");
+    await userEvent.setup().click(card);
+    expect(window.location.pathname).toBe(`/services/${monitorId}`);
+  });
+
+  it("sets localized titles for the overview, server, service, and settings pages", async () => {
+    signedIn((requestPath) => {
+      const path = String(requestPath);
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      if (path.startsWith("/api/monitors?")) return page([monitor()]);
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      return envelope(undefined);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "API sedang mati" });
+    expect(document.title).toBe("Ringkasan · Keelwatch");
+    await user.click(screen.getByRole("link", { name: "VPS Utama" }));
+    await screen.findByRole("heading", { name: "VPS Utama" });
+    expect(document.title).toBe("VPS Utama");
+    await user.click(screen.getByRole("link", { name: "API" }));
+    await screen.findByRole("heading", { name: "API" });
+    expect(document.title).toBe("API");
+    await user.click(screen.getByRole("link", { name: "Pengaturan" }));
+    await screen.findByRole("heading", { name: "Pengaturan" });
+    expect(document.title).toBe("Pengaturan · Keelwatch");
+  });
+
+  it("clears cached account data and replaces the address when the profile changes", async () => {
+    window.history.replaceState(null, "", "/settings");
+    let changed = false;
+    installFetch((path) => {
+      if (path === "/api/auth/me") return envelope({ ...profile(), id: changed ? "44444444-4444-4444-8444-444444444444" : profile().id });
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      if (String(path).startsWith("/api/machines?") || String(path).startsWith("/api/monitors?")) return page([]);
+      return envelope(undefined);
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Pengaturan" })).toBeTruthy();
+    changed = true;
+    await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/");
+  });
+
+  it("replaces an unauthorized users settings address with account settings", async () => {
+    window.history.replaceState(null, "", "/settings/users");
+    signedIn((path) => String(path).startsWith("/api/machines?") ? page([]) : page([]));
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Pengaturan" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Pengguna" })).toBeNull();
+    expect(window.location.pathname).toBe("/settings");
+  });
+
+  it("checks the session again after 30 seconds while settings is open", async () => {
+    window.history.replaceState(null, "", "/settings");
+    let checks = 0;
+    installFetch((path) => {
+      if (path === "/api/auth/me") return ++checks > 2 ? apiError(401, "unauthorized") : envelope(profile());
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      return page([]);
+    });
+    vi.useFakeTimers();
+    render(<App />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(screen.getByRole("heading", { name: "Pengaturan" })).toBeTruthy();
+    act(() => focusManager.setFocused(false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(checks).toBe(2);
+    await act(async () => { focusManager.setFocused(true); await vi.advanceTimersByTimeAsync(1); });
+    expect(checks).toBeGreaterThan(2);
+    expect(screen.getByRole("heading", { name: "Masuk" })).toBeTruthy();
+  });
+
   it("puts down services first and treats a new service as waiting for its first check", async () => {
     signedIn((requestPath, { method, body }) => {
       if (requestPath === "/api/machines?page=1&limit=100") return page([machine()]);
@@ -193,7 +325,7 @@ describe("desktop screens", () => {
     expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     const rows = serviceRows();
     expect(rows).toEqual(["API: Mati", "Menunggu: Menunggu cek pertama", "Hidup: Hidup"]);
-    const card = (name: string) => within(screen.getByRole("button", { name }).closest("li")!);
+    const card = (name: string) => within(screen.getByRole("link", { name }).closest("li")!);
     expect(card("API").getByText(/^\d+ (hari|jam|mnt)$/)).toBeTruthy();
     expect(card("Hidup").getByText("Menjawab dalam 81 ms")).toBeTruthy();
     expect(card("Hidup").getByText("100% hidup 24 jam")).toBeTruthy();
@@ -223,7 +355,7 @@ describe("desktop screens", () => {
     expect(machineGroups.map((node) => within(node).getByRole("heading", { level: 2 }).textContent)).toEqual(["Down", "Aman"]);
     const rows = serviceRows(within(machineGroups[0]!));
     expect(rows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
-    await user.click(within(machineGroups[0]!).getByRole("button", { name: "Down" }));
+    await user.click(within(machineGroups[0]!).getByRole("link", { name: "Down" }));
     expect(await screen.findByRole("heading", { name: "Down" })).toBeTruthy();
     const detailRows = serviceRows();
     expect(detailRows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
@@ -330,7 +462,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected request: ${String(method)} ${String(requestPath)}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Hapus server" }));
     const dialog = await screen.findByRole("dialog", { name: "Hapus server" });
     expect(within(dialog).getByText("Server VPS Utama dan 3 layanan akan dihapus.")).toBeTruthy();
@@ -347,7 +479,7 @@ describe("desktop screens", () => {
       return envelope(undefined);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Hapus server" }));
     let dialog = await screen.findByRole("dialog", { name: "Hapus server" });
     expect(within(dialog).getByText("Server VPS Utama dan 10 layanan akan dihapus.")).toBeTruthy();
@@ -377,11 +509,11 @@ describe("desktop screens", () => {
     });
     render(<App />);
     missing = true;
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     expect(await screen.findByText("Server tidak lagi tersedia.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     missing = false;
-    await user.click(screen.getByRole("button", { name: "VPS Utama" }));
+    await user.click(screen.getByRole("link", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Hapus server" }));
     const dialog = await screen.findByRole("dialog", { name: "Hapus server" });
     await user.click(within(dialog).getByRole("button", { name: "Hapus server" }));
@@ -407,14 +539,14 @@ describe("desktop screens", () => {
       return envelope(undefined);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     missing = true;
-    await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("link", { name: "API" }));
     expect(await screen.findByText("Layanan tidak lagi tersedia.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "VPS Utama" })).toBeTruthy();
     missing = false;
     deleteMissing = true;
-    await user.click(screen.getByRole("button", { name: "API" }));
+    await user.click(screen.getByRole("link", { name: "API" }));
     await user.click(await screen.findByRole("button", { name: "Hapus layanan" }));
     const dialog = await screen.findByRole("dialog", { name: "Hapus layanan" });
     await user.click(within(dialog).getByRole("button", { name: "Hapus layanan" }));
@@ -440,7 +572,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${path}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("link", { name: "API" }));
     await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
     const checks = await screen.findByRole("region", { name: "Hasil cek" });
     expect(await within(checks).findByText("Tidak pasti")).toBeTruthy();
@@ -479,7 +611,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${path}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("link", { name: "API" }));
     await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
     const checks = await screen.findByRole("region", { name: "Hasil cek" });
     await user.click(await within(checks).findByRole("button", { name: "Muat lagi" }));
@@ -506,8 +638,8 @@ describe("desktop screens", () => {
     }, [], "superadmin");
     render(<App />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
-    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("link", { name: "Pengguna" }));
     expect(await screen.findByText("Belum ada pengguna.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undang pengguna" })).toBeTruthy();
   });
@@ -520,7 +652,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
     await user.click(screen.getByRole("button", { name: "Ganti password" }));
     const password = await screen.findByLabelText("Password baru");
     const hint = screen.getByText(/Gunakan 8–64 karakter/);
@@ -588,7 +720,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected request: ${method} ${String(requestPath)}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Tambah layanan" }));
     const dialog = await screen.findByRole("dialog", { name: "Tambah layanan" });
     await user.type(within(dialog).getByLabelText("Nama layanan"), "Contoh");
@@ -653,7 +785,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected request: ${String(method)} ${path}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Tambah layanan" }));
     const dialog = await screen.findByRole("dialog", { name: "Tambah layanan" });
     await user.type(within(dialog).getByLabelText("Nama layanan"), "Contoh API");
@@ -688,6 +820,7 @@ describe("desktop screens", () => {
     const deleteDialog = await screen.findByRole("dialog", { name: "Hapus layanan" });
     await user.click(within(deleteDialog).getByRole("button", { name: "Hapus layanan" }));
     expect(await screen.findByRole("heading", { name: "VPS Utama" })).toBeTruthy();
+    expect(window.location.pathname).toBe(`/servers/${machineId}`);
   });
 
   it("offers invitation resend after success", async () => {
@@ -700,8 +833,8 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${requestPath}`);
     }, ["users:list", "users:create"]);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
-    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("link", { name: "Pengguna" }));
     await user.click(await screen.findByRole("button", { name: "Undang pengguna" }));
     await user.type(await screen.findByLabelText("Nama pengguna"), "Bima");
     await user.type(screen.getByLabelText("Email pengguna"), "bima@example.test");
@@ -734,8 +867,8 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${requestPath}`);
     }, ["users:list", "users:create"]);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
-    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("link", { name: "Pengguna" }));
     await user.click(await screen.findByRole("button", { name: "Undang pengguna" }));
     await user.type(await screen.findByLabelText("Nama pengguna"), "Bima");
     await user.type(screen.getByLabelText("Email pengguna"), "bima@example.test");
@@ -760,7 +893,7 @@ describe("desktop screens", () => {
   it("hides Pengguna when the profile has no users permission", async () => {
     signedIn(() => page([]));
     render(<App />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "Pengaturan" }));
     expect(screen.queryByRole("button", { name: "Pengguna" })).toBeNull();
   });
 
@@ -792,7 +925,7 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected request: ${String(method)} ${String(requestPath)}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
     await user.click(screen.getByRole("button", { name: "Ganti password" }));
     await user.type(await screen.findByLabelText("Password saat ini"), "OldPass#9");
     await user.type(screen.getByLabelText("Password baru"), "NewPass#8");
@@ -832,7 +965,7 @@ describe("desktop screens", () => {
     render(<App />);
     expect(await screen.findByText("VPS Utama")).toBeTruthy();
     signedOutNow = true;
-    await user.click(screen.getByRole("button", { name: "VPS Utama" }));
+    await user.click(screen.getByRole("link", { name: "VPS Utama" }));
     await screen.findByLabelText("Email");
     expect(screen.queryByText("VPS Utama")).toBeNull();
     await user.type(screen.getByLabelText("Email"), "bima@example.test");
@@ -840,7 +973,7 @@ describe("desktop screens", () => {
     await user.click(screen.getByRole("button", { name: "Masuk" }));
     expect(await screen.findByText("Layanan Bima")).toBeTruthy();
     expect(screen.queryByText("API")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("link", { name: "Pengaturan" }));
     expect(screen.getByText("Bima")).toBeTruthy();
   });
 });
@@ -860,7 +993,7 @@ describe("failed lists", () => {
       return page([]);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: language === "id" ? "Pengaturan" : "Settings" }));
+    await user.click(await screen.findByRole("link", { name: language === "id" ? "Pengaturan" : "Settings" }));
     await user.click(await screen.findByRole("button", { name: language === "id" ? "Keluar" : "Sign out" }));
     expect(await screen.findByText(expected)).toBeTruthy();
     expect(screen.getByRole("heading", { name: language === "id" ? "Pengaturan" : "Settings" })).toBeTruthy();
@@ -878,11 +1011,11 @@ describe("failed lists", () => {
       return Promise.reject(apiError(500, "internal_server_error"));
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
     await screen.findByText("Permintaan gagal. Coba lagi.");
     expect(screen.queryByText(/Belum ada layanan/)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Kembali ke ringkasan" }));
-    await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(screen.getByRole("link", { name: "Kembali ke ringkasan" }));
+    await user.click(await screen.findByRole("link", { name: "API" }));
     await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
     await waitFor(() => expect(screen.getAllByText("Permintaan gagal. Coba lagi.")).toHaveLength(3));
     expect(screen.queryByText("Belum ada hasil cek.")).toBeNull();

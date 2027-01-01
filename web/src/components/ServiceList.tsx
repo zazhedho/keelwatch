@@ -2,6 +2,7 @@ import { secondsSince } from "../lib/format";
 import { useText } from "../lib/i18n";
 import type { HistoryHour, Monitor } from "../lib/types";
 import { Icon } from "./Icon";
+import { Link } from "./Link";
 import { causeText, serviceStatus, StatusMark } from "./StatusMark";
 
 function HistoryStrip({ history, label }: { history: HistoryHour[]; label: string }) {
@@ -28,7 +29,7 @@ function ServiceCard({ monitor, onOpen }: { monitor: Monitor; onOpen: (id: strin
       <StatusMark status={status} detail={status === "down" && monitor.down_since ? format.shortDuration(secondsSince(monitor.down_since)) : undefined} />
       <Icon name="next" />
     </div>
-    <h3><button className="card-button" type="button" onClick={() => onOpen(monitor.id)}>{monitor.name}</button></h3>
+    <h3><Link className="card-button" to={{ name: "monitor", id: monitor.id }} onClick={() => onOpen(monitor.id)}>{monitor.name}</Link></h3>
     <p className="card-url">{monitor.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</p>
     {monitor.history && history && <HistoryStrip history={monitor.history} label={history} />}
     <div className="card-foot">

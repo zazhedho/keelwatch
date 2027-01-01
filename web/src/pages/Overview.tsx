@@ -7,6 +7,7 @@ import { outageReason, serviceStatus, sortMonitors, type ServiceStatus } from ".
 import { secondsSince } from "../lib/format";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Icon } from "../components/Icon";
+import { Link } from "../components/Link";
 import { formError } from "../lib/api";
 import { useText, type Text } from "../lib/i18n";
 import { getAll, SessionGate } from "../lib/queries";
@@ -97,7 +98,7 @@ export function Overview({
       {groups.length === 0 && <p className="empty-inline">{t.overview.noServersHint}</p>}
       {groups.map(({ machine, rows }) => <section className="service-group" key={machine.id} aria-labelledby={`machine-${machine.id}`}>
         <div className="group-heading">
-          <h2 id={`machine-${machine.id}`}><button className="heading-button" type="button" onClick={() => onOpenMachine(machine.id)}>{machine.name}<Icon name="next" /></button></h2>
+          <h2 id={`machine-${machine.id}`}><Link className="heading-button" to={{ name: "machine", id: machine.id }} onClick={() => onOpenMachine(machine.id)}>{machine.name}<Icon name="next" /></Link></h2>
           {machine.note && <p title={machine.note}>{machine.note}</p>}
           <button className="button button--soft button--icon" type="button" aria-label={t.service.addTo(machine.name)} onClick={() => onAddMonitor(machine.id)}><Icon name="plus" />{t.service.short}</button>
         </div>

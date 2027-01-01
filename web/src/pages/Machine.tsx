@@ -5,6 +5,7 @@ import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
 import { Icon } from "../components/Icon";
+import { Link } from "../components/Link";
 import { FormNotice, Notice } from "../components/Notice";
 import { ServiceCards } from "../components/ServiceList";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
@@ -24,7 +25,7 @@ export function Machine({
   gate: SessionGate;
   onOpenMonitor: (id: string) => void;
   onAddMonitor: (machineId: string) => void;
-  onBack: (notice?: "serverGone") => void;
+  onBack: (notice?: "serverGone", replace?: boolean) => void;
 }) {
   const { t } = useText();
   const queryClient = useQueryClient();
@@ -37,7 +38,7 @@ export function Machine({
     queryClient.removeQueries({ queryKey: ["monitors", id] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-    onBack("serverGone");
+    onBack("serverGone", true);
   };
   useEffect(() => {
     if (isNotFound(machine.error)) handleMissing();
@@ -47,13 +48,14 @@ export function Machine({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
       void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-      onBack();
+      onBack("serverGone", true);
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
   const record = machine.data;
   const services = sortMonitors(monitors.data ?? []);
   const focused = useRef(false);
+  useEffect(() => { document.title = record ? record.name : t.server.title; }, [record?.name, t.server.title]);
   useEffect(() => {
     if (record && !focused.current) {
       document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
@@ -69,7 +71,7 @@ export function Machine({
   return (
     <section className="page" data-tone={tone}>
       <div className="band band--deep">
-        <button className="text-button text-button--icon back-button" type="button" aria-label={t.server.back} onClick={() => onBack()}><Icon name="back" />{t.overview.title}</button>
+        <Link className="text-button text-button--icon back-button" to={{ name: "overview" }} aria-label={t.server.back}><Icon name="back" />{t.overview.title}</Link>
         {machine.error && machine.dataUpdatedAt > 0 && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
         <header className="page-heading">
           <div><h1 tabIndex={-1}>{record.name}</h1>{record.note && <p>{record.note}</p>}</div>

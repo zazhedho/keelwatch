@@ -21,7 +21,7 @@ function overview(monitors: Monitor[], extra: Handler = (path) => { throw new Er
   }, permissions);
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); window.history.replaceState(null, "", "/"); window.scrollTo = (() => undefined) as typeof window.scrollTo; });
 afterEach(() => {
   cleanup();
   clearFetch();
@@ -130,7 +130,7 @@ describe("languages", () => {
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Indonesia" }));
     await signIn(user);
-    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
     await user.click(await screen.findByRole("button", { name: "English" }));
     await act(async () => release[0]?.());
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
@@ -146,7 +146,7 @@ describe("languages", () => {
       return envelope([]);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("link", { name: "Settings" }));
     await user.click(await screen.findByRole("button", { name: "Indonesia" }));
     expect(await screen.findByText("Can't reach the server")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
@@ -168,10 +168,10 @@ describe("overview", () => {
     expect(tone()).toBe("down");
     expect(screen.getByText(/^For 23 minutes\. Answered with status 503\. Since /)).toBeTruthy();
     expect(screen.getByText("1 up, 1 paused.")).toBeTruthy();
-    const card = (name: string) => within(screen.getByRole("button", { name }).closest("li")!);
+    const card = (name: string) => within(screen.getByRole("link", { name }).closest("li")!);
     expect(card("Shop API").getByText("Answered with status 503")).toBeTruthy();
     expect(card("Shop API").getByText("example.com/health")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Shop API" }).closest("li")?.title).toBe("Last 24 hours: down during 1 hour, up during 23 hours");
+    expect(screen.getByRole("link", { name: "Shop API" }).closest("li")?.title).toBe("Last 24 hours: down during 1 hour, up during 23 hours");
     expect(card("Off").getByText("Not checked while paused")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: down during 1 hour, up during 23 hours" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: up during 24 hours" })).toBeTruthy();
@@ -202,7 +202,7 @@ describe("overview", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: machine().name }));
+    await user.click(await screen.findByRole("link", { name: machine().name }));
     expect(await screen.findByRole("button", { name: "Edit server" })).toBeTruthy();
     await waitFor(() => expect(tone()).toBe("up"));
     offline = true;
@@ -226,7 +226,7 @@ describe("overview", () => {
   it("works with a server that does not send the history yet", async () => {
     overview([up()]);
     render(<App />);
-    expect(await screen.findByRole("button", { name: "API" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "API" })).toBeTruthy();
     expect(screen.queryByRole("img", { name: /Last 24 hours/ })).toBeNull();
   });
 });
@@ -243,7 +243,7 @@ describe("service page", () => {
   it("summarizes the response times and reads out single points", async () => {
     detail(() => envelope({ observed_at: "2027-01-02T00:00:00Z", points: points([100, 200, null, 300], [2]) }));
     render(<App />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "API" }));
     const chart = await screen.findByRole("region", { name: "Response time, last 24 hours" });
     expect(within(chart).getByText("Average 200 ms. Each point covers 15 minutes. Shaded parts had failed checks.")).toBeTruthy();
     const slider = within(chart).getByRole("slider");
@@ -256,7 +256,7 @@ describe("service page", () => {
   it("says that checks failed when a day has no response times", async () => {
     detail(() => envelope({ observed_at: "2027-01-02T00:00:00Z", points: points([null, null], [1]) }));
     render(<App />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "API" }));
     expect(await screen.findByText("No response times in the last 24 hours. Shaded parts had failed checks.")).toBeTruthy();
   });
 
@@ -269,7 +269,7 @@ describe("service page", () => {
       return page([{ checked_at: "2026-12-31T03:00:00Z", outcome: "up", status_code: 204, latency_ms: 60, error_kind: null }], 1, false, 20);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("link", { name: "API" }));
     const incidents = await screen.findByRole("region", { name: "Incidents" });
     expect(await within(incidents).findByText("No answer in time. Answered with status 502")).toBeTruthy();
     expect([...incidents.querySelectorAll("time")].map((time) => time.dateTime)).toEqual(["2026-12-30T03:00:00Z", "2026-12-30T04:10:00Z"]);
@@ -281,7 +281,7 @@ describe("service page", () => {
     let asked = false;
     detail(() => { asked = true; throw apiError(404, "not_found"); });
     render(<App />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "API" }));
     await waitFor(() => expect(asked).toBe(true));
     expect(await screen.findByRole("heading", { name: "API" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("region", { name: "Response time, last 24 hours" })).toBeNull());
@@ -291,7 +291,7 @@ describe("service page", () => {
   it("explains an outage at the top", async () => {
     detail(() => { throw apiError(404, "not_found"); }, monitor({ down_since: minutesAgo(61), down_error_kind: "timeout" }));
     render(<App />);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "API" }));
     expect(await screen.findByText("Down for 1 hour 1 minute")).toBeTruthy();
     expect(document.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("down");
     expect(screen.getByText(/No answer in time\. Since/)).toBeTruthy();
@@ -304,14 +304,14 @@ describe("settings", () => {
     const extra: Handler = (path) => path.startsWith("/api/users?") ? page([]) : envelope([]);
     overview([], extra);
     const view = render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("link", { name: "Settings" }));
     expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
     view.unmount();
     overview([], extra, ["users:list"]);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: "Users" }));
-    expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe("page");
+    await user.click(await screen.findByRole("link", { name: "Settings" }));
+    await user.click(screen.getByRole("link", { name: "Users" }));
+    expect(screen.getByRole("link", { name: "Users" }).getAttribute("aria-current")).toBe("page");
     expect(await screen.findByText("No users yet.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Invite user" })).toBeNull();
   });
@@ -321,8 +321,8 @@ describe("settings", () => {
     const permissions = ["users:list", "users:create"];
     overview([], (path) => path.startsWith("/api/users?") ? page([{ id: "2", name: "Siti", email: "siti@example.test", role: { display_name: "User" }, created_at: "2026-12-31T03:00:00Z" }]) : envelope([]), permissions);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: "Users" }));
+    await user.click(await screen.findByRole("link", { name: "Settings" }));
+    await user.click(screen.getByRole("link", { name: "Users" }));
     expect(await screen.findByText("siti@example.test")).toBeTruthy();
     const refocus = () => act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
     permissions.splice(0, 2, "users:create");

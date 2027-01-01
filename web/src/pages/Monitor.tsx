@@ -5,6 +5,7 @@ import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
 import { Icon } from "../components/Icon";
+import { Link } from "../components/Link";
 import { LatencyChart } from "../components/LatencyChart";
 import { FormNotice, Notice } from "../components/Notice";
 import { causeText, outageReason, serviceStatus, StatusMark, statusTone } from "../components/StatusMark";
@@ -24,7 +25,7 @@ export function Monitor({
 }: {
   id: string;
   gate: SessionGate;
-  onBack: (machineId?: string, notice?: "serviceGone") => void;
+  onBack: (machineId?: string, notice?: "serviceGone", replace?: boolean) => void;
 }) {
   const { t, format } = useText();
   const queryClient = useQueryClient();
@@ -89,12 +90,13 @@ export function Monitor({
       queryClient.removeQueries({ queryKey: ["monitor", id] });
       queryClient.removeQueries({ queryKey: ["checks", id] });
       queryClient.removeQueries({ queryKey: ["incidents", id] });
-      onBack(monitor.data?.machine_id);
+      onBack(monitor.data?.machine_id, "serviceGone", true);
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
   const record = monitor.data;
   const focused = useRef(false);
+  useEffect(() => { document.title = record ? record.name : t.service.title; }, [record?.name, t.service.title]);
   useEffect(() => {
     if (record && !focused.current) {
       document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
@@ -107,7 +109,7 @@ export function Monitor({
   const checkRows = [...new Map((checks.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((check) => [check.checked_at, check])).values()];
   const incidentRows = [...new Map((incidents.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((incident) => [incident.id, incident])).values()];
 
-  const back = <button className="text-button text-button--icon back-button" type="button" aria-label={t.service.back(machine.data?.name ?? t.service.backFallback)} onClick={() => onBack(record.machine_id)}><Icon name="back" />{machine.data?.name ?? t.server.title}</button>;
+  const back = <Link className="text-button text-button--icon back-button" to={{ name: "machine", id: record.machine_id }} aria-label={t.service.back(machine.data?.name ?? t.service.backFallback)}><Icon name="back" />{machine.data?.name ?? t.server.title}</Link>;
   const situation = {
     down: [t.detail.downFor(format.duration(secondsSince(record.down_since ?? ""))), outageReason(t, format, record)],
     up: [t.status.up, t.detail.upText(format.latency(record.last_latency_ms))],
