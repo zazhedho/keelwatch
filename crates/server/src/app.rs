@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
-use api::{HttpOptions, Readiness, Services};
+use api::{HttpOptions, Readiness, Services, WebFiles};
 use async_trait::async_trait;
-use authkit::{Config as AuthConfig, Kit, Mailer};
+use authkit::{Config as AuthConfig, Kit, Mailer, SetupError};
 use domain::machine::MachineService;
 use domain::monitor::MonitorService;
 use domain::settings::SettingsService;
@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use crate::config::Config;
+use crate::config::{Config, WEB_ORIGIN_RULE};
 use crate::mail::KeelwatchMailer;
 use crate::worker::{Heartbeat, WorkerParts};
 
@@ -34,6 +34,7 @@ pub struct App {
     services: Services,
     worker: WorkerParts,
     http: HttpOptions,
+    web: Option<WebFiles>,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
 }
@@ -66,6 +67,15 @@ impl Readiness for ServerReadiness {
 
 impl App {
     pub async fn build(config: Config) -> anyhow::Result<Self> {
+        let web = config
+            .web_dir
+            .as_deref()
+            .map(WebFiles::load)
+            .transpose()
+            .context("cannot load index.html from WEB_DIR")?;
+        if web.is_some() && config.auth.web_origin.is_none() {
+            tracing::warn!("WEB_ORIGIN is empty; browser sign-in is off");
+        }
         if config.environment == crate::config::Environment::Production
             && config.auth.trusted_proxies.is_empty()
         {
@@ -106,6 +116,7 @@ impl App {
             services,
             worker,
             http: config.http,
+            web,
             shutdown_delay: config.shutdown_delay,
             shutdown_timeout: config.shutdown_timeout,
         })
@@ -125,7 +136,13 @@ impl App {
             heartbeat: Heartbeat::default(),
         };
         let heartbeat = readiness.heartbeat.clone();
-        let router = api::router(self.services, &self.kit, &self.http, Arc::new(readiness));
+        let router = api::router(
+            self.services,
+            &self.kit,
+            &self.http,
+            Arc::new(readiness),
+            self.web,
+        );
         let (worker_stop, worker_receiver) = watch::channel(false);
         let mut worker = tokio::spawn(crate::worker::run(self.worker, heartbeat, worker_receiver));
         let (stop, stopped) = oneshot::channel::<()>();
@@ -220,7 +237,10 @@ fn make_kit(
         sender: mail,
         settings: PgSettingsRepository::new(pool.clone()),
     });
-    Kit::new(auth, pool.clone(), redis, Some(mailer)).context("cannot initialize authkit")
+    Kit::new(auth, pool.clone(), redis, Some(mailer)).map_err(|error| match error {
+        SetupError::InvalidWebOrigin => anyhow::anyhow!("WEB_ORIGIN {WEB_ORIGIN_RULE}"),
+        error => anyhow::Error::new(error).context("cannot initialize authkit"),
+    })
 }
 
 pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
@@ -234,6 +254,7 @@ pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     use api::HttpOptions;
@@ -444,6 +465,7 @@ mod tests {
             },
             redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
             auth,
+            web_dir: None,
             smtp: SmtpSettings {
                 host: "127.0.0.1".to_owned(),
                 port: 11026,
@@ -500,6 +522,158 @@ mod tests {
             stop,
             server,
         }
+    }
+
+    struct WebDirectory(PathBuf);
+
+    impl WebDirectory {
+        fn new() -> Self {
+            let dir =
+                Self(std::env::temp_dir().join(format!("keelwatch-web-{}", uuid::Uuid::new_v4())));
+            std::fs::create_dir(&dir.0).unwrap();
+            dir
+        }
+    }
+
+    impl Drop for WebDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn web_dir_without_an_index_stops_startup(pool: PgPool) {
+        let dir = WebDirectory::new();
+        let config = Config {
+            web_dir: Some(dir.0.clone()),
+            ..config(&pool)
+        };
+        let error = App::build(config).await.err().expect("startup should fail");
+        assert!(error.to_string().contains("WEB_DIR"));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn web_files_can_start_without_browser_sign_in(pool: PgPool) {
+        use tracing::instrument::WithSubscriber;
+
+        let dir = WebDirectory::new();
+        std::fs::write(dir.0.join("index.html"), "<!doctype html>").unwrap();
+        let logs = crate::test_logs::Capture::default();
+        let config = Config {
+            web_dir: Some(dir.0.clone()),
+            ..config(&pool)
+        };
+        let app = App::build(config)
+            .with_subscriber(logs.subscriber())
+            .await
+            .unwrap();
+        assert_eq!(logs.text().matches("browser sign-in is off").count(), 1);
+        let running = start_app(app).await;
+        assert_eq!(status(running.address, "GET", "/", "").await, 200);
+        assert_eq!(
+            status(running.address, "POST", "/api/auth/web/login", "{}").await,
+            404
+        );
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn browser_cookie_signs_in_and_origin_is_required_for_writes(pool: PgPool) {
+        const ORIGIN: &str = "http://localhost:8090";
+        const REQUEST_ID: &str = "0944a93b-b75c-4ac2-9a55-66bb4fb3939e";
+        let dir = WebDirectory::new();
+        std::fs::write(dir.0.join("index.html"), "<!doctype html>").unwrap();
+        let mut config = Config {
+            web_dir: Some(dir.0.clone()),
+            ..config(&pool)
+        };
+        config.auth.web_origin = Some(ORIGIN.to_owned());
+        let logs = crate::test_logs::Capture::default();
+        tracing::subscriber::set_global_default(logs.subscriber()).unwrap();
+        let running = start(config).await;
+        let (email, password) = create_admin(&running).await;
+        let client = infra::http::client_builder()
+            .unwrap()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let url = |path: &str| format!("http://{}{path}", running.address);
+        let page = client.get(url("/")).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        let login = client
+            .post(url("/api/auth/web/login"))
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json")
+            .header("x-request-id", REQUEST_ID)
+            .body(serde_json::json!({"email": email, "password": password}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        assert_eq!(login.headers()["cache-control"], "no-store");
+        let cookie = login.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("; HttpOnly"));
+        assert!(cookie.contains("; SameSite=Strict"));
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        let token = cookie.strip_prefix("authkit=").unwrap();
+        let body = login.text().await.unwrap();
+        assert!(!body.contains(token));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert!(body.get("data").is_none_or(Value::is_null));
+
+        let me = client
+            .get(url("/api/auth/me"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(me.status(), 200);
+        assert_eq!(me.headers()["cache-control"], "no-store");
+
+        let create = |path: &str, body: String| {
+            client
+                .post(url(path))
+                .header("origin", ORIGIN)
+                .header("cookie", &cookie)
+                .header("content-type", "application/json")
+                .body(body)
+        };
+        let machine = create("/api/machines", MACHINE.to_owned())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(machine.status(), 201);
+        let machine: Value = serde_json::from_str(&machine.text().await.unwrap()).unwrap();
+        let monitor = create("/api/monitors", serde_json::json!({
+            "machine_id": machine["data"]["id"], "name": "Monitor", "url": "https://example.test/"
+        }).to_string()).send().await.unwrap();
+        assert_eq!(monitor.status(), 201);
+
+        let denied = client
+            .put(url("/api/settings"))
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .header("x-request-id", REQUEST_ID)
+            .body(r#"{"language":"id"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+        assert_eq!(denied.headers()["cache-control"], "no-store");
+        assert!(!denied.text().await.unwrap().contains(token));
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+        let logs = logs.text();
+        assert!(
+            logs.lines()
+                .any(|line| line.contains(REQUEST_ID) && line.contains("/api/auth/web/login"))
+        );
+        assert!(
+            logs.lines()
+                .any(|line| line.contains(REQUEST_ID) && line.contains("/api/settings"))
+        );
+        assert!(!logs.contains(token));
     }
 
     async fn send(address: SocketAddr, method: &str, path: &str, body: &str) -> String {
@@ -871,7 +1045,7 @@ mod tests {
             monitor: monitor_service(&pool, Arc::new(HttpProber::new().unwrap())),
             settings: settings_service(&pool),
         };
-        let router = api::router(services, &kit, &config.http, Arc::new(readiness));
+        let router = api::router(services, &kit, &config.http, Arc::new(readiness), None);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(axum::serve(listener, router).into_future());

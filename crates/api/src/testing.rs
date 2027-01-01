@@ -32,7 +32,7 @@ pub(crate) fn options() -> HttpOptions {
     }
 }
 
-struct Ready;
+pub(crate) struct Ready;
 
 #[async_trait]
 impl Readiness for Ready {
@@ -65,7 +65,7 @@ pub(crate) fn router(services: Services) -> Router {
 
 pub(crate) fn router_as(services: Services, scope: Option<Scope>) -> Router {
     let kit = Kit::for_test(scope);
-    crate::router(services, &kit, &options(), Arc::new(Ready))
+    crate::router(services, &kit, &options(), Arc::new(Ready), None)
 }
 
 pub(crate) async fn send(router: &Router, request: Request<Body>) -> Reply {

@@ -1,10 +1,9 @@
 use std::any::Any;
 use std::time::{Duration, Instant};
 
-use authkit::AuthLayer;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -26,9 +25,8 @@ pub struct HttpOptions {
 }
 
 /// Layers added later run earlier, so the request id covers every other layer.
-pub(crate) fn with_middleware(routes: Router, auth: AuthLayer, options: &HttpOptions) -> Router {
+pub(crate) fn with_middleware(routes: Router, options: &HttpOptions) -> Router {
     let router = routes
-        .layer(auth)
         .fallback(async || ApiError::NotFound("The route does not exist"))
         .method_not_allowed_fallback(async || ApiError::MethodNotAllowed)
         .layer(DefaultBodyLimit::max(options.max_body_bytes))
@@ -82,6 +80,11 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     if let Ok(value) = HeaderValue::from_str(&id.to_string()) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
+    if path == "/api" || path.starts_with("/api/") {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     log(id, &method, &path, response.status(), started.elapsed());
     response
 }
@@ -117,7 +120,6 @@ mod tests {
     use super::*;
     use crate::extract::{Json, Path, Query};
     use crate::testing::{assert_error, get, options, request, send};
-    use authkit::Kit;
     use axum::body::Body;
     use axum::routing;
     use serde::Deserialize;
@@ -157,7 +159,8 @@ mod tests {
                 "/internal",
                 routing::get(async || ApiError::Internal("s3cret".into())),
             );
-        with_middleware(routes, Kit::for_test(None).layer(), options)
+        let routes = Router::new().nest("/api", routes.clone()).merge(routes);
+        with_middleware(routes, options)
     }
 
     async fn panics() {
@@ -270,6 +273,32 @@ mod tests {
             assert_error(&reply, 500, message, "internal_server_error");
             assert!(!reply.body.to_string().contains("s3cret"));
         }
+    }
+
+    #[tokio::test]
+    async fn api_errors_are_not_stored() {
+        let app = app(&HttpOptions {
+            request_timeout: Duration::from_millis(20),
+            ..options()
+        });
+        let json = format!(r#"{{"count":1{}}}"#, " ".repeat(1024));
+        for (request, status) in [
+            (get("/api/missing"), 404),
+            (request("DELETE", "/api/json", ""), 405),
+            (request("POST", "/api/json", &json), 413),
+            (get("/api/slow"), 503),
+            (get("/api/panic"), 500),
+        ] {
+            let reply = send(&app, request).await;
+            assert_eq!(reply.status, status);
+            assert_eq!(reply.headers["cache-control"], "no-store", "{status}");
+        }
+        assert!(
+            !send(&app, get("/api-other"))
+                .await
+                .headers
+                .contains_key("cache-control")
+        );
     }
 
     #[tokio::test]

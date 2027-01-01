@@ -1,14 +1,18 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
 use api::{HeaderValue, HttpOptions};
 use authkit::{Config as AuthConfig, IpNet, Registration};
+use axum::http::Uri;
 use infra::database::{DatabaseConnection, DatabaseOptions, PgSslMode};
 use infra::mail::{SmtpSettings, SmtpTls};
 use infra::redis::RedisConnection;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
+
+pub(crate) const WEB_ORIGIN_RULE: &str = "must be https://host or http://localhost, without a path";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -37,6 +41,7 @@ pub struct Config {
     pub database: DatabaseOptions,
     pub redis: RedisConnection,
     pub auth: AuthConfig,
+    pub web_dir: Option<PathBuf>,
     pub smtp: SmtpSettings,
     pub run_migration: bool,
     pub http: HttpOptions,
@@ -102,6 +107,7 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
             },
             redis,
             auth,
+            web_dir: self.get("WEB_DIR").map(PathBuf::from),
             smtp,
             run_migration: self.parse("RUN_MIGRATION", true, "must be true or false"),
             http: HttpOptions {
@@ -215,6 +221,14 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
         };
         auth.password_reset_url = Some(reset_url);
         auth.trusted_proxies = self.trusted_proxies();
+        auth.web_origin = (self.lookup)("WEB_ORIGIN").filter(|value| !value.is_empty());
+        if auth
+            .web_origin
+            .as_deref()
+            .is_some_and(|origin| !valid_web_origin(origin))
+        {
+            self.problem("WEB_ORIGIN", WEB_ORIGIN_RULE);
+        }
         (auth, smtp)
     }
 
@@ -372,6 +386,65 @@ fn parse_origin(origin: &str) -> Option<HeaderValue> {
     origin.parse().ok()
 }
 
+// Authkit checks the origin again at setup. Check the browser form here to report all config problems at once.
+fn valid_web_origin(origin: &str) -> bool {
+    let Some((scheme, raw_authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri
+        .authority()
+        .filter(|authority| authority.as_str() == raw_authority)
+    else {
+        return false;
+    };
+    let host = authority.host();
+    let default_port = match scheme {
+        "https" if valid_web_host(host) => 443,
+        "http" if host == "localhost" => 80,
+        _ => return false,
+    };
+    if raw_authority == host {
+        return true;
+    }
+    authority.port_u16().is_some_and(|port| {
+        port != 0 && port != default_port && raw_authority == format!("{host}:{port}")
+    })
+}
+
+fn valid_web_host(host: &str) -> bool {
+    if let Some(literal) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        return literal.parse::<Ipv6Addr>().is_ok_and(|ip| {
+            if ip.to_ipv4_mapped().is_some() {
+                let [.., high, low] = ip.segments();
+                literal == format!("::ffff:{high:x}:{low:x}")
+            } else {
+                literal == ip.to_string()
+            }
+        });
+    }
+    let domain = host.strip_suffix('.').unwrap_or(host);
+    let last_label = domain.rsplit('.').next().unwrap_or_default();
+    if last_label.bytes().all(|byte| byte.is_ascii_digit())
+        || last_label
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return host.parse::<Ipv4Addr>().is_ok();
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+            })
+    })
+}
+
 fn parse_proxy(value: &str) -> Option<IpNet> {
     if value.contains('/') {
         return value.parse().ok();
@@ -458,6 +531,39 @@ mod tests {
             with_url(&[]).unwrap().auth.registration,
             Registration::Closed
         ));
+    }
+
+    #[test]
+    fn web_origin_is_optional_and_passed_to_authkit() {
+        for (value, expected) in [
+            ("", None),
+            ("https://a.test", Some("https://a.test")),
+            ("http://localhost:8090", Some("http://localhost:8090")),
+        ] {
+            let config = with_url(&[("WEB_ORIGIN", value)]).unwrap();
+            assert_eq!(config.auth.web_origin.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn web_dir_is_an_optional_path() {
+        assert!(with_url(&[("WEB_DIR", "")]).unwrap().web_dir.is_none());
+        let config = with_url(&[("WEB_DIR", "./web/dist")]).unwrap();
+        assert_eq!(config.web_dir, Some(PathBuf::from("./web/dist")));
+    }
+
+    #[test]
+    fn invalid_web_origin_is_reported_with_other_problems_without_values() {
+        for value in ["http://a.test", "https://a.test/x", "https://A.test"] {
+            let problems = problem(with_url(&[("WEB_ORIGIN", value), ("PORT", "invalid")]));
+            assert!(
+                problems.lines().any(|line| line
+                    == "WEB_ORIGIN must be https://host or http://localhost, without a path"),
+                "{problems}"
+            );
+            assert!(problems.contains("PORT"));
+            assert!(!problems.contains(value));
+        }
     }
 
     #[test]
