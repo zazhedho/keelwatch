@@ -553,6 +553,20 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn invalid_web_origin_from_authkit_stops_startup_without_quoting_it(pool: PgPool) {
+        const ORIGIN: &str = "https://A.test";
+        let mut config = config(&pool);
+        config.auth.web_origin = Some(ORIGIN.to_owned());
+        let error = App::build(config).await.err().expect("startup should fail");
+        let error = format!("{error:#}");
+        assert_eq!(
+            error,
+            "WEB_ORIGIN must be https://host or http://localhost, without a path"
+        );
+        assert!(!error.contains(ORIGIN));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn web_files_can_start_without_browser_sign_in(pool: PgPool) {
         use tracing::instrument::WithSubscriber;
 
