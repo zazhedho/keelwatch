@@ -5,8 +5,8 @@ use uuid::Uuid;
 use crate::shared::{Page, PageRequest};
 
 use super::{
-    Check, CheckResult, Incident, Monitor, MonitorError, MonitorQuery, Uptime, ValidMonitor,
-    ValidMonitorUpdate,
+    Check, CheckResult, Incident, Latency, Monitor, MonitorError, MonitorQuery, Uptime,
+    ValidMonitor, ValidMonitorUpdate,
 };
 
 #[async_trait]
@@ -34,6 +34,7 @@ pub trait MonitorRepository: Send + Sync {
         id: Uuid,
         page: PageRequest,
     ) -> Result<Page<Check>, MonitorError>;
+    async fn latency(&self, owner: Uuid, id: Uuid) -> Result<Latency, MonitorError>;
     async fn incidents(
         &self,
         owner: Uuid,

@@ -111,6 +111,28 @@
       ]
     },
     {
+      "name": "Settings",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "Get settings",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/settings" } }
+        },
+        {
+          "name": "Set language",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"language\": \"id\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/settings" }
+          }
+        }
+      ]
+    },
+    {
       "name": "Users",
       "auth": {
         "type": "bearer",
@@ -236,6 +258,10 @@
         {
           "name": "List checks",
           "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/checks" } }
+        },
+        {
+          "name": "Get 24-hour latency",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/latency" } }
         },
         {
           "name": "List incidents",

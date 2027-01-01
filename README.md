@@ -43,12 +43,12 @@ npm run tauri dev
 
 ## Invite people and manage your account
 
-Sign in with the first administrator, open **Pengguna**, then use **Undang pengguna** with a name and email address.
+Sign in with the first administrator, open **Settings**, then choose **Users** and **Invite user** with a name and email address.
 Keelwatch creates the account and requests a password-reset email. The app says the email was requested, not delivered;
-use **Kirim ulang** if needed.
+use **Resend** if needed.
 
-Open **Akun** to change your password, review active sessions, end a session, or end all other sessions. Registration is
-closed by default. See [authentication and access](docs/modules/auth.md) for server configuration and permissions.
+Open **My account** in Settings to change your [language](docs/modules/settings.md) or password and manage active
+sessions. English is the default. Registration is closed by default. See [authentication and access](docs/modules/auth.md) for server configuration and permissions.
 
 ## Production configuration
 

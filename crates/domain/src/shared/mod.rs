@@ -1,3 +1,7 @@
+mod language;
+
+pub use language::Language;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldError {
     pub field: &'static str,

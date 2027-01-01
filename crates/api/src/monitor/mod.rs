@@ -20,6 +20,7 @@ pub(crate) fn routes(service: Arc<MonitorService>) -> Router {
         .route("/{id}/pause", post(handler::pause))
         .route("/{id}/resume", post(handler::resume))
         .route("/{id}/checks", get(handler::checks))
+        .route("/{id}/latency", get(handler::latency))
         .route("/{id}/incidents", get(handler::incidents))
         .with_state(service)
 }
@@ -76,6 +77,56 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn monitor_history_is_present_in_list_and_detail_before_first_check() {
+        let app = app();
+        let machine = "0b8f6c1e-4f0a-4c63-9d3c-0c5a2f1f7a11";
+        let created = create(&app, machine, "API", "https://example.test/").await;
+        let id = created.body["data"]["id"].as_str().unwrap();
+        let detail = send(&app, get(&format!("{MONITORS}/{id}"))).await;
+        let list = send(&app, get(MONITORS)).await;
+        for monitor in [
+            &created.body["data"],
+            &detail.body["data"],
+            &list.body["data"][0],
+        ] {
+            assert_eq!(monitor["history"], json!(vec!["none"; 24]));
+            assert_eq!(monitor.get("down_error_kind"), Some(&Value::Null));
+            assert_eq!(monitor.get("down_status_code"), Some(&Value::Null));
+        }
+    }
+
+    #[tokio::test]
+    async fn latency_returns_96_ordered_points_for_the_owner() {
+        let app = app();
+        let machine = "0b8f6c1e-4f0a-4c63-9d3c-0c5a2f1f7a11";
+        let created = create(&app, machine, "API", "https://example.test/").await;
+        let id = created.body["data"]["id"].as_str().unwrap();
+        let latency = send(&app, get(&format!("{MONITORS}/{id}/latency"))).await;
+        assert_eq!(latency.status, 200);
+        let data = &latency.body["data"];
+        let points = data["points"].as_array().unwrap();
+        assert_eq!(points.len(), 96);
+        let parse = |value: &Value| {
+            time::OffsetDateTime::parse(
+                value.as_str().unwrap(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .unwrap()
+        };
+        let observed_at = parse(&data["observed_at"]);
+        for (point, minutes_before) in points.iter().zip((1..=96).rev().map(|bin| bin * 15)) {
+            assert_eq!(
+                parse(&point["started_at"]),
+                observed_at - time::Duration::minutes(minutes_before)
+            );
+            assert_eq!(point.get("latency_ms"), Some(&Value::Null));
+            assert_eq!(point["down"], false);
+        }
+        let missing = send(&app, get(&format!("{MISSING}/latency"))).await;
+        assert_error(&missing, 404, "Resource not found", "not_found");
     }
 
     #[tokio::test]

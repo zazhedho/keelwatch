@@ -14,6 +14,7 @@ including requests from a superadmin. A different account receives `404` for a m
 | `POST /api/monitors/{id}/resume` | 200 | 400, 401, 404 |
 | `GET /api/monitors/{id}/checks?page=&limit=` | 200 | 400, 401, 404 |
 | `GET /api/monitors/{id}/incidents?page=&limit=` | 200 | 400, 401, 404 |
+| `GET /api/monitors/{id}/latency` | 200 | 400, 401, 404 |
 
 Create requires `machine_id`, `name`, and `url`. Update requires `name` and `url`; it cannot change `machine_id`.
 `expected_status` may be omitted or `null`, which accepts statuses from 200 through 399. An explicit expected status
@@ -27,6 +28,17 @@ pending, then up, and put paused monitors last; names sort alphabetically within
 Each monitor response includes `observed_at`, the PostgreSQL time of the query.
 An unknown state filter returns `400`. Unknown checks do not enter the uptime denominator. A window with no up or down
 checks returns `null`. Checks and incidents are paginated newest first.
+
+Every monitor includes `history`, a 24-element array of hourly statuses, oldest first. A bucket is `down` if it
+contains a down check, otherwise `up` if it contains an up check, otherwise `unknown` if it contains an unknown check.
+A bucket without checks is `none`. Historical checks still appear after a monitor is paused. The open incident supplies
+`down_error_kind` and `down_status_code`. If there is no open incident, both fields are `null`.
+
+The latency response has an `observed_at` timestamp and exactly 96 `points`, oldest first. Each point has
+`started_at`, the rounded mean `latency_ms` of up checks with latency, and a `down` flag that is true when
+at least one down check occurred. An empty point has `latency_ms: null` and `down: false`. For both history
+and latency, each bucket starts inclusively and the last bucket includes `observed_at`. Checks after
+`observed_at` are excluded.
 
 Pausing prevents scheduled checks. Resuming or changing check settings schedules a check as soon as ten seconds have
 elapsed since the last claim. Changing the URL or expected status also resets the state to pending. Name-only changes
@@ -102,8 +114,8 @@ backoff are eligible after a backward clock correction. The mail loop expires ol
 drains due owner batches every five seconds. A successful send marks every alert in the batch sent. If a down alert and
 its recovery share a batch, the email has one recovery line while both queue rows are marked sent.
 
-Messages are plain text in Indonesian. They include machine and monitor names, the failure reason, and WIB timestamps;
-recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
+Messages are plain text in the owner's [account language](settings.md), with English as the default. They include
+machine and monitor names, the failure reason, and WIB timestamps. Recovery messages include downtime. Control characters are removed from names, and monitor URLs are never included.
 SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS`, and paired `SMTP_USERNAME`/`SMTP_PASSWORD` settings.
 Individual SMTP requests time out after 10 seconds. A whole send is bounded at 30 seconds.
 

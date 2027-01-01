@@ -1,0 +1,241 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT monitor.id AS \"id?\", monitor.machine_id AS \"machine_id?\",\n                      monitor.name AS \"name?\", monitor.url AS \"url?\", monitor.expected_status,\n                      monitor.paused AS \"paused?\", monitor.state AS \"state?\",\n                      incident.started_at AS \"down_since?\",\n                      incident.error_kind AS \"down_error_kind?\",\n                      incident.status_code AS \"down_status_code?\",\n                      monitor.last_checked_at, monitor.last_latency_ms,\n                      uptime.uptime_24h, uptime.history_down, uptime.history_up, uptime.history_unknown,\n                      uptime.uptime_week, uptime.uptime_month,\n                      monitor.created_at AS \"created_at?\", monitor.updated_at AS \"updated_at?\",\n                      now() AS \"observed_at!\", 1::bigint AS \"total!\"\n               FROM monitors AS monitor\n               LEFT JOIN incidents AS incident ON incident.monitor_id = monitor.id AND incident.ended_at IS NULL\n               JOIN LATERAL (\n                   SELECT\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '24 hours'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '24 hours'\n                        ), 0))::double precision AS uptime_24h,\n                       (100.0 * count(*) FILTER (\n                           WHERE outcome = 'up' AND checked_at >= now() - interval '7 days'\n                       ) / NULLIF(count(*) FILTER (\n                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '7 days'\n                       ), 0))::double precision AS uptime_week,\n                       (100.0 * count(*) FILTER (WHERE outcome = 'up') /\n                           NULLIF(count(*) FILTER (WHERE outcome IN ('up', 'down')), 0)\n                       )::double precision AS uptime_month,\n                       bit_or(hour_bit) FILTER (WHERE outcome = 'down') AS history_down,\n                       bit_or(hour_bit) FILTER (WHERE outcome = 'up') AS history_up,\n                       bit_or(hour_bit) FILTER (WHERE outcome = 'unknown') AS history_unknown\n                   FROM (\n                       SELECT checked_at, outcome,\n                              CASE WHEN checked_at >= now() - interval '24 hours'\n                                   THEN 1 << greatest(0, ceil(date_part('epoch', now() - checked_at) / 3600)::int - 1)\n                              END AS hour_bit\n                       FROM checks\n                       WHERE monitor_id = monitor.id\n                         AND checked_at >= now() - interval '30 days'\n                         AND checked_at <= now()\n                   ) AS recent\n               ) AS uptime ON true\n               WHERE monitor.owner_id = $1 AND monitor.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "machine_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "url?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "expected_status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "expected_status"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "paused?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "state?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "down_since?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "down_error_kind?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "error_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "down_status_code?",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "incidents",
+            "name": "status_code"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "last_checked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_checked_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "last_latency_ms",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_latency_ms"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "uptime_24h",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "history_down",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "history_up",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "history_unknown",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "uptime_week",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "uptime_month",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "created_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "updated_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "observed_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2afefe9e927c254d74aa769f6509249d38dfb8e3ba2cf18d87861581c54a5555"
+}

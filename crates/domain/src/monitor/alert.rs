@@ -3,6 +3,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{ErrorKind, MonitorError};
+use crate::shared::Language;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AlertKind {
@@ -25,6 +26,7 @@ pub struct Alert {
 
 pub struct AlertBatch {
     pub email: String,
+    pub language: Language,
     pub alerts: Vec<Alert>,
 }
 

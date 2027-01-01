@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::shared::{FieldError, Page, PageRequest};
 
 use super::{
-    Check, Incident, Monitor, MonitorError, MonitorInput, MonitorQuery, MonitorRepository,
+    Check, Incident, Latency, Monitor, MonitorError, MonitorInput, MonitorQuery, MonitorRepository,
     MonitorUpdateInput, Prober, Uptime, ValidMonitor, ValidMonitorUpdate,
 };
 
@@ -67,6 +67,10 @@ impl MonitorService {
         page: PageRequest,
     ) -> Result<Page<Check>, MonitorError> {
         self.repository.checks(owner, id, page).await
+    }
+
+    pub async fn latency(&self, owner: Uuid, id: Uuid) -> Result<Latency, MonitorError> {
+        self.repository.latency(owner, id).await
     }
 
     pub async fn incidents(
@@ -201,6 +205,10 @@ mod tests {
             _id: Uuid,
             _page: PageRequest,
         ) -> Result<Page<Check>, MonitorError> {
+            unreachable!()
+        }
+
+        async fn latency(&self, _owner: Uuid, _id: Uuid) -> Result<Latency, MonitorError> {
             unreachable!()
         }
 

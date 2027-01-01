@@ -11,6 +11,7 @@ use domain::monitor::{
     MonitorService,
     fake::{FakeMonitorRepository, FakeProber},
 };
+use domain::settings::{SettingsService, fake::FakeSettingsRepository};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -52,6 +53,9 @@ pub(crate) fn services() -> Services {
             Arc::new(FakeMonitorRepository::new()),
             Arc::new(FakeProber),
         )),
+        settings: Arc::new(SettingsService::new(Arc::new(
+            FakeSettingsRepository::default(),
+        ))),
     }
 }
 
@@ -158,6 +162,28 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
+    }
+
+    #[tokio::test]
+    async fn reset_page_defaults_to_english_and_offers_indonesian() {
+        let app = router_as(services(), None);
+        let reply = send(&app, get("/reset-password")).await;
+        assert!(reply.raw_body.contains(r#"<html lang="en">"#));
+        assert!(
+            reply
+                .raw_body
+                .contains("<title>Reset password — Keelwatch</title>")
+        );
+        assert!(
+            reply
+                .raw_body
+                .contains(r#"<option lang="en" value="en">English</option>"#)
+        );
+        assert!(
+            reply
+                .raw_body
+                .contains(r#"<option lang="id" value="id">Indonesia</option>"#)
+        );
     }
 
     #[tokio::test]

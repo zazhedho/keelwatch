@@ -70,6 +70,41 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryHour {
+    Down,
+    Up,
+    Unknown,
+    None,
+}
+
+impl HistoryHour {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Up => "up",
+            Self::Unknown => "unknown",
+            Self::None => "none",
+        }
+    }
+}
+
+pub const HISTORY_HOURS: usize = 24;
+pub const LATENCY_POINTS: usize = 96;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latency {
+    pub observed_at: OffsetDateTime,
+    pub points: Vec<LatencyPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatencyPoint {
+    pub started_at: OffsetDateTime,
+    pub latency_ms: Option<i32>,
+    pub down: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Monitor {
     pub id: Uuid,
@@ -80,6 +115,9 @@ pub struct Monitor {
     pub paused: bool,
     pub state: State,
     pub down_since: Option<OffsetDateTime>,
+    pub down_error_kind: Option<ErrorKind>,
+    pub down_status_code: Option<u16>,
+    pub history: [HistoryHour; HISTORY_HOURS],
     pub last_checked_at: Option<OffsetDateTime>,
     pub observed_at: OffsetDateTime,
     pub last_latency_ms: Option<i32>,

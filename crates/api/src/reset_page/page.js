@@ -6,6 +6,113 @@ stylesheet.rel = "stylesheet";
 stylesheet.href = "/reset-password/page.css";
 document.head.append(stylesheet);
 
+const translations = {
+  en: {
+    title: "Reset password",
+    intro: "Create a new password for your Keelwatch account.",
+    language: "Language",
+    password: "New password",
+    confirmation: "Confirm password",
+    hints: [
+      "Use 8–64 characters.",
+      "Include at least one lowercase letter (a–z), one uppercase letter (A–Z), one digit (0–9), and one symbol.",
+      "Avoid your full name, any part of your name with at least 3 characters, and the part of your email before @ if it has at least 3 characters.",
+      "Avoid three letters or digits in ascending or descending order and three identical digits in a row.",
+      "Use a password different from your current one.",
+    ],
+    show: "Show passwords",
+    hide: "Hide passwords",
+    save: "Save new password",
+    saving: "Saving…",
+    pending: "Saving your new password…",
+    expired: "This link has expired. Request a new link through Forgot password.",
+    retry: "Could not save your password. Try again.",
+    mismatch: "The passwords do not match.",
+    invalid: "Your new password does not meet the requirements.",
+    success: "Password saved. Open the Keelwatch app and sign in.",
+    resultLabel: "Password reset status",
+    reasons: {
+      required: "Enter a new password.",
+      different: "Choose a password different from your current one.",
+      bytes: "The password is too long. Use fewer special characters or emoji.",
+      minimum: "Use at least 8 characters.",
+      maximum: "Use at most 64 characters.",
+      lowercase: "Include at least one lowercase letter (a–z).",
+      uppercase: "Include at least one uppercase letter (A–Z).",
+      number: "Include at least one digit (0–9).",
+      symbol: "Include at least one symbol.",
+      personal: "Avoid your full name, any part of your name with at least 3 characters, and the part of your email before @ if it has at least 3 characters.",
+      sequence: "Avoid three letters or digits in ascending or descending order.",
+      repeated: "Avoid three identical digits in a row.",
+    },
+  },
+  id: {
+    title: "Atur ulang password",
+    intro: "Buat password baru untuk akun Keelwatch kamu.",
+    language: "Bahasa",
+    password: "Password baru",
+    confirmation: "Ulangi password",
+    hints: [
+      "Gunakan 8–64 karakter.",
+      "Tambahkan sedikitnya satu huruf kecil (a–z), satu huruf besar (A–Z), satu angka (0–9), dan satu simbol.",
+      "Jangan gunakan nama lengkap, bagian nama yang terdiri dari 3 karakter atau lebih, atau bagian alamat email sebelum @ yang terdiri dari 3 karakter atau lebih.",
+      "Hindari tiga huruf atau angka naik atau turun berurutan, serta tiga angka sama berturut-turut.",
+      "Password baru harus berbeda dari password saat ini.",
+    ],
+    show: "Tampilkan password",
+    hide: "Sembunyikan password",
+    save: "Simpan password baru",
+    saving: "Menyimpan…",
+    pending: "Sedang menyimpan password baru…",
+    expired: "Tautan ini sudah tidak berlaku. Minta tautan baru lewat Lupa password.",
+    retry: "Tidak dapat menyimpan password saat ini. Coba lagi.",
+    mismatch: "Password yang kamu masukkan belum sama.",
+    invalid: "Password baru belum memenuhi ketentuan.",
+    success: "Password berhasil disimpan. Buka aplikasi Keelwatch dan masuk.",
+    resultLabel: "Status atur ulang password",
+    reasons: {
+      required: "Password baru wajib diisi.",
+      different: "Password baru harus berbeda dari password saat ini.",
+      bytes: "Password terlalu panjang. Gunakan lebih sedikit karakter khusus atau emoji.",
+      minimum: "Password baru harus memiliki minimal 8 karakter.",
+      maximum: "Password baru maksimal 64 karakter.",
+      lowercase: "Tambahkan minimal satu huruf kecil (a–z).",
+      uppercase: "Tambahkan minimal satu huruf besar (A–Z).",
+      number: "Tambahkan minimal satu angka (0–9).",
+      symbol: "Tambahkan minimal satu simbol.",
+      personal: "Jangan gunakan nama lengkap, bagian nama yang terdiri dari 3 karakter atau lebih, atau bagian alamat email sebelum @ yang terdiri dari 3 karakter atau lebih.",
+      sequence: "Hindari tiga huruf atau angka naik atau turun berurutan.",
+      repeated: "Jangan gunakan tiga angka sama berturut-turut.",
+    },
+  },
+};
+
+const weakPasswordReasons = [
+  ["no longer than 72 bytes", "bytes"],
+  ["at least 8 characters", "minimum"],
+  ["at most 64 characters", "maximum"],
+  ["at least 1 lowercase", "lowercase"],
+  ["at least 1 uppercase", "uppercase"],
+  ["at least 1 number", "number"],
+  ["at least 1 symbol", "symbol"],
+  ["personal information", "personal"],
+  ["sequential characters", "sequence"],
+  ["too many repeated digits", "repeated"],
+];
+
+function passwordReason(error) {
+  if (error.code === "required") {
+    return "required";
+  }
+  if (error.code === "invalid_format") {
+    return "different";
+  }
+  if (error.code !== "weak_password" || typeof error.message !== "string") {
+    return null;
+  }
+  return weakPasswordReasons.find(([fragment]) => error.message.includes(fragment))?.[1] ?? null;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.querySelector("#reset-form");
   const panel = document.querySelector(".panel");
@@ -19,55 +126,48 @@ document.addEventListener("DOMContentLoaded", () => {
   const confirmationError = document.querySelector("#confirmation-error");
   const toggle = document.querySelector("#toggle-password");
   const submit = document.querySelector("#submit-button");
+  const language = document.querySelector("#language");
+  const languageLabel = document.querySelector("#language-label");
+  const passwordLabel = document.querySelector("#password-label");
+  const confirmationLabel = document.querySelector("#confirmation-label");
+  const hints = document.querySelectorAll("#password-hint li");
+  let text = translations.en;
   let sending = false;
+  let stateMessage = null;
+  let passwordReasons = [];
 
-  function clearError(input, message) {
-    message.textContent = "";
-    input.setAttribute("aria-invalid", "false");
+  function renderStatus() {
+    state.textContent = stateMessage ? text[stateMessage] : "";
+    submit.textContent = sending ? text.saving : text.save;
+    passwordError.textContent = passwordReasons.map((reason) => text.reasons[reason]).join("\n");
+    confirmationError.textContent = confirmation.getAttribute("aria-invalid") === "true"
+      ? text.mismatch : "";
+    toggle.textContent = toggle.getAttribute("aria-pressed") === "true" ? text.hide : text.show;
+    if (stateMessage === "success") {
+      panel.setAttribute("aria-label", text.resultLabel);
+    }
+  }
+
+  function changeLanguage(value) {
+    const selected = value === "id" ? "id" : "en";
+    text = translations[selected];
+    document.documentElement.lang = selected;
+    document.title = `${text.title} — Keelwatch`;
+    languageLabel.textContent = text.language;
+    title.textContent = text.title;
+    intro.textContent = text.intro;
+    passwordLabel.textContent = text.password;
+    confirmationLabel.textContent = text.confirmation;
+    hints.forEach((hint, index) => { hint.textContent = text.hints[index]; });
+    renderStatus();
   }
 
   function showExpired() {
     form.hidden = true;
     intro.hidden = true;
-    state.textContent = "Tautan ini sudah tidak berlaku. Minta tautan baru lewat Lupa password.";
+    stateMessage = "expired";
+    renderStatus();
     state.focus();
-  }
-
-  function showRetry() {
-    state.textContent = "Tidak dapat menyimpan password saat ini. Coba lagi.";
-  }
-
-  function translatePasswordError(error) {
-    if (error.code === "required") {
-      return "Password baru wajib diisi.";
-    }
-    if (error.code === "invalid_format") {
-      return "Password baru harus berbeda dari password saat ini.";
-    }
-    if (error.code !== "weak_password" || typeof error.message !== "string") {
-      return null;
-    }
-
-    const reasons = [
-      ["no longer than 72 bytes", "Password terlalu panjang. Gunakan lebih sedikit karakter khusus atau emoji."],
-      ["at least 8 characters", "Password baru harus memiliki minimal 8 karakter."],
-      ["at most 64 characters", "Password baru maksimal 64 karakter."],
-      ["at least 1 lowercase", "Tambahkan minimal satu huruf kecil (a–z)."],
-      ["at least 1 uppercase", "Tambahkan minimal satu huruf besar (A–Z)."],
-      ["at least 1 number", "Tambahkan minimal satu angka (0–9)."],
-      ["at least 1 symbol", "Tambahkan minimal satu simbol."],
-      ["personal information", "Jangan gunakan nama lengkap, bagian nama yang terdiri dari 3 karakter atau lebih, atau bagian alamat email sebelum @ yang terdiri dari 3 karakter atau lebih."],
-      ["sequential characters", "Hindari tiga huruf atau angka naik atau turun berurutan."],
-      ["too many repeated digits", "Jangan gunakan tiga angka sama berturut-turut."],
-    ];
-    return reasons.find(([fragment]) => error.message.includes(fragment))?.[1] ?? null;
-  }
-
-  function showPasswordErrors(reasons) {
-    passwordError.textContent = reasons.join("\n");
-    password.setAttribute("aria-invalid", "true");
-    state.textContent = "Password baru belum memenuhi ketentuan.";
-    password.focus();
   }
 
   toggle.addEventListener("click", () => {
@@ -75,32 +175,43 @@ document.addEventListener("DOMContentLoaded", () => {
     password.type = visible ? "text" : "password";
     confirmation.type = visible ? "text" : "password";
     toggle.setAttribute("aria-pressed", String(visible));
-    toggle.textContent = visible ? "Sembunyikan password" : "Tampilkan password";
+    renderStatus();
   });
 
-  password.addEventListener("input", () => clearError(password, passwordError));
-  confirmation.addEventListener("input", () => clearError(confirmation, confirmationError));
+  password.addEventListener("input", () => {
+    passwordReasons = [];
+    password.setAttribute("aria-invalid", "false");
+    renderStatus();
+  });
+  confirmation.addEventListener("input", () => {
+    confirmation.setAttribute("aria-invalid", "false");
+    renderStatus();
+  });
+  language.value = "en";
+  document.querySelector("#language-control").hidden = false;
+  language.addEventListener("change", () => changeLanguage(language.value));
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (sending) {
       return;
     }
-    clearError(password, passwordError);
-    clearError(confirmation, confirmationError);
-    state.textContent = "";
+    passwordReasons = [];
+    password.setAttribute("aria-invalid", "false");
+    confirmation.setAttribute("aria-invalid", "false");
+    stateMessage = null;
 
     if (password.value !== confirmation.value) {
-      confirmationError.textContent = "Password yang kamu masukkan belum sama.";
       confirmation.setAttribute("aria-invalid", "true");
+      renderStatus();
       confirmation.focus();
       return;
     }
 
     sending = true;
     submit.disabled = true;
-    submit.textContent = "Menyimpan…";
-    state.textContent = "Sedang menyimpan password baru…";
+    stateMessage = "pending";
+    renderStatus();
 
     try {
       const response = await fetch("/api/auth/password/reset", {
@@ -117,15 +228,15 @@ document.addEventListener("DOMContentLoaded", () => {
         title.remove();
         intro.remove();
         panel.removeAttribute("aria-labelledby");
-        panel.setAttribute("aria-label", "Status atur ulang password");
         state.className = "notice success";
-        state.textContent = "Password berhasil disimpan. Buka aplikasi Keelwatch dan masuk.";
+        stateMessage = "success";
+        renderStatus();
         state.focus();
         return;
       }
 
       if (response.status !== 400) {
-        showRetry();
+        stateMessage = "retry";
         return;
       }
 
@@ -136,20 +247,24 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       const passwordErrors = errors.filter((error) => error?.field === "password");
-      const reasons = passwordErrors.map(translatePasswordError);
+      const reasons = passwordErrors.map(passwordReason);
       if (passwordErrors.length > 0 && reasons.every(Boolean)) {
-        showPasswordErrors(reasons);
+        passwordReasons = reasons;
+        password.setAttribute("aria-invalid", "true");
+        stateMessage = "invalid";
+        renderStatus();
+        password.focus();
         return;
       }
-      showRetry();
+      stateMessage = "retry";
     } catch {
-      showRetry();
+      stateMessage = "retry";
     } finally {
       sending = false;
       if (submit.isConnected) {
         submit.disabled = false;
-        submit.textContent = "Simpan password baru";
       }
+      renderStatus();
     }
   });
 
