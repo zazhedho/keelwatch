@@ -23,12 +23,11 @@ pub fn advance(
     current: &Progress,
     outcome: Outcome,
     checked_at: OffsetDateTime,
-    last_checked_at: Option<OffsetDateTime>,
 ) -> (Progress, Change) {
     let mut current = *current;
     if current.state != State::Down
-        && last_checked_at.is_some_and(|last| {
-            let gap = checked_at - last;
+        && current.first_failure_at.is_some_and(|first| {
+            let gap = checked_at - first;
             gap.is_negative() || gap > Duration::minutes(5)
         })
     {
@@ -92,7 +91,7 @@ mod tests {
     fn success_marks_pending_up_and_clears_a_failure() {
         for current in [progress(State::Pending, 0), progress(State::Up, 1)] {
             assert_eq!(
-                advance(&current, Outcome::Up, FIRST + Duration::MINUTE, Some(FIRST)),
+                advance(&current, Outcome::Up, FIRST + Duration::MINUTE),
                 (progress(State::Up, 0), Change::None),
             );
         }
@@ -102,7 +101,7 @@ mod tests {
     fn first_failure_preserves_state_and_starts_the_streak() {
         for state in [State::Pending, State::Up] {
             assert_eq!(
-                advance(&progress(state, 0), FAILURE, FIRST, None),
+                advance(&progress(state, 0), FAILURE, FIRST),
                 (progress(state, 1), Change::None),
             );
         }
@@ -112,12 +111,7 @@ mod tests {
     fn second_failure_opens_an_incident_at_the_first_failure() {
         for state in [State::Pending, State::Up] {
             assert_eq!(
-                advance(
-                    &progress(state, 1),
-                    FAILURE,
-                    FIRST + Duration::MINUTE,
-                    Some(FIRST)
-                ),
+                advance(&progress(state, 1), FAILURE, FIRST + Duration::MINUTE),
                 (
                     progress(State::Down, 2),
                     Change::Opened {
@@ -130,14 +124,20 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_long_after_the_first_starts_a_new_streak() {
+        let later = FIRST + Duration::hours(3);
+        for state in [State::Pending, State::Up] {
+            let (next, change) = advance(&progress(state, 1), FAILURE, later);
+            assert_eq!(change, Change::None, "unknown checks filled the gap");
+            assert_eq!(next.first_failure_at, Some(later));
+            assert_eq!(next.consecutive_failures, 1);
+        }
+    }
+
+    #[test]
     fn continued_failure_only_increments_the_streak() {
         assert_eq!(
-            advance(
-                &progress(State::Down, 2),
-                FAILURE,
-                FIRST + Duration::MINUTE,
-                Some(FIRST)
-            ),
+            advance(&progress(State::Down, 2), FAILURE, FIRST + Duration::MINUTE),
             (progress(State::Down, 3), Change::None),
         );
     }
@@ -148,8 +148,7 @@ mod tests {
             advance(
                 &progress(State::Down, 3),
                 Outcome::Up,
-                FIRST + Duration::MINUTE,
-                Some(FIRST),
+                FIRST + Duration::MINUTE
             ),
             (progress(State::Up, 0), Change::Recovered),
         );
@@ -164,12 +163,7 @@ mod tests {
             progress(State::Down, 3),
         ] {
             assert_eq!(
-                advance(
-                    &current,
-                    Outcome::Unknown,
-                    FIRST + Duration::MINUTE,
-                    Some(FIRST)
-                ),
+                advance(&current, Outcome::Unknown, FIRST + Duration::MINUTE),
                 (current, Change::None),
             );
         }

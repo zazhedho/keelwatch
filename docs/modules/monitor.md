@@ -79,8 +79,8 @@ clock are also dropped. Refusals log the monitor
 ID. Each accepted result stores a check and updates the last check time and latency.
 
 Two consecutive failures put a monitor in the down state and open an incident dated to the first failure.
-A gap of more than five minutes between recorded checks starts a new streak for a monitor without an open incident.
-Unknown results within that interval preserve the state and streak. One success recovers a down monitor and closes
+A failure more than five minutes after the first one starts a new streak for a monitor without an open incident.
+Unknown results preserve the state and streak. One success recovers a down monitor and closes
 its incident. A check, its state update, and any incident
 and alert changes commit together. New alerts become eligible after 60 seconds. The repository deletes checks
 older than 30 days in batches of 10,000. Each server instance claims no more checks than its available slots.
@@ -109,5 +109,5 @@ Individual SMTP requests time out after 10 seconds. A whole send is bounded at 3
 
 Connection, TLS, authentication, and timeout errors start a per-instance alert delivery failure period. After
 15 minutes of unresolved failure with mail waiting, `/workerz` returns 503 and the worker logs the change once.
-Recipient rejection and an idle queue do not start a failure period. A successful send or an empty queue clears
+Recipient rejection and an idle queue do not start a failure period. A successful send, a rejected recipient or an empty queue clears
 the period and logs recovery if the worker had marked delivery unhealthy.

@@ -70,7 +70,7 @@ impl Heartbeat {
     fn mail_result(&self, result: &Result<(), MailSendError>) {
         if let Ok(mut health) = self.0.lock() {
             match result {
-                Ok(()) => health.mail_failure_since = None,
+                Ok(()) | Err(MailSendError::Rejected) => health.mail_failure_since = None,
                 Err(
                     MailSendError::Connection
                     | MailSendError::Tls
@@ -1118,6 +1118,13 @@ mod tests {
             heartbeat.mail_result(&Ok(()));
             assert!(heartbeat.is_recent());
             heartbeat.mail_result(&Ok(()));
+
+            heartbeat.mail_result(&Err(MailSendError::Timeout));
+            heartbeat.mail_result(&Err(MailSendError::Rejected));
+            tokio::time::advance(super::MAIL_FAILURE_LIMIT).await;
+            heartbeat.mail_queue(false);
+            heartbeat.beat();
+            assert!(heartbeat.is_recent(), "a rejection proves SMTP works");
         }
         .with_subscriber(logs.subscriber())
         .await;

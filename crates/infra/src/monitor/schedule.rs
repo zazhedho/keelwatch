@@ -85,8 +85,7 @@ impl ScheduleRepository for PgScheduleRepository {
     ) -> Result<bool, MonitorError> {
         let mut transaction = self.pool.begin().await.map_err(schedule_error)?;
         let current = sqlx::query!(
-            "SELECT owner_id, state, consecutive_failures, first_failure_at, last_checked_at
-             FROM monitors
+            "SELECT owner_id, state, consecutive_failures, first_failure_at FROM monitors
              WHERE id = $1 AND revision = $2 AND NOT paused
                AND $3 <= now() + interval '1 minute'
                AND (last_checked_at IS NULL OR last_checked_at < $3
@@ -110,7 +109,6 @@ impl ScheduleRepository for PgScheduleRepository {
             },
             result.outcome,
             checked_at,
-            current.last_checked_at,
         );
         let (outcome, error_kind) = match result.outcome {
             Outcome::Up => ("up", None),

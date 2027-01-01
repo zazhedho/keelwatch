@@ -238,7 +238,7 @@ wildcard address could be reachable past an outside firewall. Rebind such servic
 
 Create an HTTP GET check for `https://keelwatch.imyourz.com/workerz` in an uptime service outside this VPS, expecting
 HTTP 200. `/workerz` returns 503 when the worker has stopped progressing, or when alert email has failed for 15 minutes
-while alerts are waiting. Send this outside check's notification through a different channel than the Keelwatch SMTP account.
+while alerts are waiting. After you repair SMTP it can take up to an hour, until the next retry, to return to 200. Send this outside check's notification through a different channel than the Keelwatch SMTP account.
 
 ## 8. Send a real test alert
 
