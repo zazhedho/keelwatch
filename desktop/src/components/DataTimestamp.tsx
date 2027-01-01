@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 
 import { AppError } from "../lib/api";
-import { formatClock, formatDateTime, formatElapsed } from "../lib/format";
+import { useText } from "../lib/i18n";
 import { Notice } from "./Notice";
 
 export function DataTimestamp({ updatedAt, error }: { updatedAt: number; error?: unknown }) {
+  const { t, format } = useText();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -12,15 +13,11 @@ export function DataTimestamp({ updatedAt, error }: { updatedAt: number; error?:
   }, []);
   if (error) {
     const reason = error instanceof AppError && error.kind === "offline"
-      ? "Server tidak bisa dihubungi."
+      ? `${t.common.offline}.`
       : error instanceof AppError && error.kind === "api" && error.status === 429
-        ? "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
-        : "Data tidak dapat diperbarui.";
-    const updated = new Date(updatedAt);
-    const timestamp = updated.toDateString() === new Date(now).toDateString()
-      ? `pukul ${formatClock(updatedAt)}`
-      : formatDateTime(updated.toISOString());
-    return <Notice tone="info">Data terakhir {timestamp}. {reason}</Notice>;
+        ? t.codes.too_many_requests
+        : t.updated.failed;
+    return <Notice tone="info">{t.updated.stale(format.moment(new Date(updatedAt).toISOString(), now), format.isToday(updatedAt, now), reason ?? "")}</Notice>;
   }
-  return <p className="updated-at">Diperbarui {formatElapsed(updatedAt, now)} lalu</p>;
+  return <p className="updated-at">{t.updated.ago(format.elapsed(updatedAt, now))}</p>;
 }

@@ -5,21 +5,29 @@ React calls Tauri commands. Rust holds the access token in memory and keeps the 
 system's credential store, scoped to the API origin. A lock in the app's local data directory allows one running
 instance per origin. Desktop development and checks target macOS on Apple Silicon.
 
-The React app includes sign-in, a server and service overview, server and service details, user invites, and account
-password and session controls. Monitoring data refreshes every 30 seconds while the window is visible. A failed refresh
-keeps the last data visible and shows when it was last updated, with a date if it was a different local day.
-An initial load failure offers a retry. Losing network
-access does not clear the session. User lists and server lists load all pages; service checks and incidents load more
-pages on request.
+The React app includes sign-in, an overview, server and service details, and Settings. Monitoring data refreshes every
+30 seconds while the window is visible. A failed refresh keeps the last data visible and shows when it was last updated,
+with a date if it was a different local day. An initial load failure offers a retry. Losing network access does not clear
+the session. User lists and server lists load all pages; incidents and check results load more pages on request, and check
+results load only after they are opened.
 
-An active service last reported up shows “Tidak pasti” if its last check was more than five minutes old when
-PostgreSQL read it, its latest latency is missing, or the timestamps cannot establish freshness. The desktop
-compares the two timestamps from the API. Lists put uncertain services after outages and the overview counts both.
+The overview title states the situation, and a panel names the three longest outages with their cause and duration. Each
+service shows the last 24 hours as one bar per hour. A service page adds the average response time per 15 minutes. With an
+older server that lacks these fields or routes, the bars, causes and chart are left out. Below 700 px the menu moves to the
+bottom.
 
-Users with `users:list` or `users:create` can open Pengguna; superadmins can open it by role. Invitations can be
-resent from Pengguna. Role changes and user deletion are not available in this stage. Account lets a user change their
-password, end one session or all other sessions, and sign out. If the saved session cannot be read, the app offers a
-retry and a way to sign in.
+An active service last reported up shows as uncertain if its last check was more than five minutes old when PostgreSQL
+read it, its latest latency is missing, or the timestamps cannot establish freshness. The desktop compares the two
+timestamps from the API. Lists put uncertain services after outages.
+
+Settings has the tab My account, and the tab Users for people with `users:list` or `users:create`; superadmins see it by
+role. Invitations can be resent from Users. Role changes and user deletion are not available in this stage. My account
+holds the language, the password, the signed-in devices and sign-out. If the saved session cannot be read, the app offers
+a retry and a way to sign in.
+
+Texts live in `desktop/src/lib/i18n/en.ts` and `id.ts`. Both have the same type, so a missing translation fails the build.
+English is the default. The account's language wins after sign-in and is remembered on the device for the sign-in page. A
+language picked on the sign-in page is saved to the account at the next sign-in. Names and notes are never translated.
 
 Sign-out clears local credentials before attempting server revocation, which has a five-second deadline.
 Signing in requires saving the refresh token to the credential store.

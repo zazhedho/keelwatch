@@ -4,9 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
-import { Notice } from "../components/Notice";
-import { ServiceList } from "../components/ServiceList";
+import { Icon } from "../components/Icon";
+import { FormNotice, Notice } from "../components/Notice";
+import { ServiceRows, ServiceTable } from "../components/ServiceList";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
+import { useText } from "../lib/i18n";
 import { getAll, getData, SessionGate } from "../lib/queries";
 import type { Machine as MachineRecord, Monitor } from "../lib/types";
 import { sortMonitors } from "../components/StatusMark";
@@ -22,8 +24,9 @@ export function Machine({
   gate: SessionGate;
   onOpenMonitor: (id: string) => void;
   onAddMonitor: (machineId: string) => void;
-  onBack: (message?: string) => void;
+  onBack: (notice?: "serverGone") => void;
 }) {
+  const { t } = useText();
   const queryClient = useQueryClient();
   const machine = useQuery({ queryKey: ["machine", id], queryFn: () => getData<MachineRecord>(gate, `/api/machines/${id}`) });
   const monitors = useQuery({ queryKey: ["monitors", id], queryFn: () => getAll<Monitor>(gate, `/api/monitors?machine_id=${id}`) });
@@ -34,7 +37,7 @@ export function Machine({
     queryClient.removeQueries({ queryKey: ["monitors", id] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-    onBack("Server tidak lagi tersedia.");
+    onBack("serverGone");
   };
   useEffect(() => {
     if (isNotFound(machine.error)) handleMissing();
@@ -57,35 +60,35 @@ export function Machine({
       focused.current = true;
     }
   }, [record]);
-  if (machine.isPending) return <section className="page"><h1 tabIndex={-1}>Server</h1><p className="loading-line">Memuat server…</p></section>;
-  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>Server</h1><Notice>{formError(machine.error) ?? "Server tidak bisa dimuat."}</Notice><button className="button" type="button" onClick={() => void machine.refetch()}>Coba lagi</button></section>;
+  if (machine.isPending) return <section className="page"><h1 tabIndex={-1}>{t.server.title}</h1><p className="loading-line">{t.server.loading}</p></section>;
+  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>{t.server.title}</h1><Notice>{formError(t, machine.error) ?? t.server.failed}</Notice><button className="button" type="button" onClick={() => void machine.refetch()}>{t.common.retry}</button></section>;
   const serviceCount = record.monitors.up + record.monitors.down + record.monitors.pending + record.monitors.paused;
 
   return (
     <section className="page detail-page">
-      <button className="text-button back-button" type="button" onClick={() => onBack()}>Kembali ke ringkasan</button>
+      <button className="text-button text-button--icon back-button" type="button" aria-label={t.server.back} onClick={() => onBack()}><Icon name="back" />{t.overview.title}</button>
       {machine.error && machine.dataUpdatedAt > 0 && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
       <header className="page-heading detail-heading">
         <div><h1 tabIndex={-1}>{record.name}</h1>{record.note && <p>{record.note}</p>}</div>
         <div className="action-row">
-          <button className="text-button" type="button" onClick={() => { void machine.refetch(); void monitors.refetch(); }}>Perbarui</button>
-          <button className="button button--small" type="button" onClick={() => setEditing(true)}>Ubah server</button>
-          <button className="button button--small" type="button" onClick={() => setConfirmDelete(true)}>Hapus server</button>
+          <button className="text-button" type="button" onClick={() => { void machine.refetch(); void monitors.refetch(); }}>{t.common.refresh}</button>
+          <button className="button button--small" type="button" aria-label={t.server.edit} onClick={() => setEditing(true)}>{t.server.editShort}</button>
         </div>
       </header>
       <section className="detail-section" aria-labelledby="machine-services-title">
-        <div className="section-heading"><h2 id="machine-services-title">Layanan</h2><button className="button button--small" type="button" onClick={() => onAddMonitor(id)}>Tambah layanan</button></div>
-        {monitors.isError && !monitors.data && <><Notice>{formError(monitors.error) ?? "Layanan tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void monitors.refetch()}>Coba lagi</button></>}
+        <div className="section-heading"><h2 id="machine-services-title">{t.server.services}</h2><button className="text-button text-button--icon" type="button" aria-label={t.service.add} onClick={() => onAddMonitor(id)}><Icon name="plus" />{t.service.short}</button></div>
+        {monitors.isError && !monitors.data && <><Notice>{formError(t, monitors.error) ?? t.service.listFailed}</Notice><button className="button button--small" type="button" onClick={() => void monitors.refetch()}>{t.common.retry}</button></>}
         {monitors.error && monitors.data && <DataTimestamp updatedAt={monitors.dataUpdatedAt} error={monitors.error} />}
-        {services.length > 0 && <ServiceList monitors={services} onOpen={onOpenMonitor} />}
-        {monitors.data?.length === 0 && <p className="empty-inline">Belum ada layanan. Tambahkan layanan untuk mulai mengecek server.</p>}
+        {services.length > 0 && <ServiceTable><div role="rowgroup"><ServiceRows monitors={services} onOpen={onOpenMonitor} /></div></ServiceTable>}
+        {monitors.data?.length === 0 && <p className="empty-inline">{t.server.empty}</p>}
       </section>
+      <button className="text-button text-button--danger" type="button" onClick={() => setConfirmDelete(true)}>{t.server.remove}</button>
       {editing && <MachineFormDialog gate={gate} initial={record} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void queryClient.invalidateQueries({ queryKey: ["machine", id] }); void queryClient.invalidateQueries({ queryKey: ["machines"] }); }} />}
-      {confirmDelete && <Dialog title="Hapus server" busy={remove.isPending} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>
-        <p>Server {record.name} dan {serviceCount} layanan akan dihapus.</p>
-        {machine.error && <Notice>Jumlah layanan belum dapat dipastikan. Perbarui data sebelum menghapus server.</Notice>}
-        {remove.error && <Notice>{formError(remove.error) ?? "Server tidak bisa dihapus."}</Notice>}
-        <div className="dialog-actions"><button className="button" type="button" disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>Batal</button><button className="button button--danger" type="button" disabled={remove.isPending || !!machine.error} onClick={() => { if (!remove.isPending && !machine.error) remove.mutate(); }}>{remove.isPending ? "Menghapus…" : "Hapus server"}</button></div>
+      {confirmDelete && <Dialog title={t.server.remove} busy={remove.isPending} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>
+        <p>{t.server.removeText(record.name, serviceCount)}</p>
+        {machine.error && <Notice>{t.server.countUncertain}</Notice>}
+        {remove.error && <Notice>{formError(t, remove.error) ?? t.server.removeFailed}</Notice>}
+        <div className="dialog-actions"><button className="button" type="button" disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>{t.common.cancel}</button><button className="button button--danger" type="button" disabled={remove.isPending || !!machine.error} onClick={() => { if (!remove.isPending && !machine.error) remove.mutate(); }}>{remove.isPending ? t.common.deleting : t.server.remove}</button></div>
       </Dialog>}
     </section>
   );
@@ -102,6 +105,7 @@ export function MachineFormDialog({
   onClose: () => void;
   onSaved: (machine: MachineRecord) => void;
 }) {
+  const { t } = useText();
   const [name, setName] = useState(initial?.name ?? "");
   const [note, setNote] = useState(initial?.note ?? "");
   const mutation = useMutation({
@@ -114,12 +118,12 @@ export function MachineFormDialog({
   });
   const submit = (event: FormEvent) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); };
   return (
-    <Dialog title={initial ? "Ubah server" : "Tambah server"} busy={mutation.isPending} onClose={() => { if (!mutation.isPending) onClose(); }}>
+    <Dialog title={initial ? t.server.edit : t.server.add} busy={mutation.isPending} onClose={() => { if (!mutation.isPending) onClose(); }}>
       <form onSubmit={submit} noValidate>
-        <Field id="machine-name" label="Nama server" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} error={fieldError(mutation.error, "name")} />
-        <Field id="machine-note" label="Catatan" multiline maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} error={fieldError(mutation.error, "note")} />
-        {formError(mutation.error) && <Notice>{formError(mutation.error) ?? "Permintaan gagal."}</Notice>}
-        <div className="dialog-actions"><button className="button" type="button" disabled={mutation.isPending} onClick={onClose}>Batal</button><button className="button button--primary" type="submit" disabled={mutation.isPending}>{mutation.isPending ? "Menyimpan…" : "Simpan server"}</button></div>
+        <Field id="machine-name" label={t.server.name} required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} error={fieldError(t, mutation.error, "name")} />
+        <Field id="machine-note" label={t.server.note} multiline maxLength={500} value={note} onChange={(event) => setNote(event.target.value)} error={fieldError(t, mutation.error, "note")} />
+        <FormNotice error={mutation.error} />
+        <div className="dialog-actions"><button className="button" type="button" disabled={mutation.isPending} onClick={onClose}>{t.common.cancel}</button><button className="button button--primary" type="submit" disabled={mutation.isPending}>{mutation.isPending ? t.common.saving : t.server.save}</button></div>
       </form>
     </Dialog>
   );

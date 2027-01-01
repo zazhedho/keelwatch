@@ -67,6 +67,10 @@ export async function getData<T>(gate: SessionGate, path: string): Promise<T> {
   return gate.run(async () => data(await api.request<T>("GET", path)));
 }
 
+export async function sendData<T>(gate: SessionGate, method: "POST" | "PUT", path: string, body?: unknown): Promise<T> {
+  return gate.run(async () => data(await api.request<T>(method, path, body)));
+}
+
 export async function getAll<T>(gate: SessionGate, path: string): Promise<T[]> {
   const items: T[] = [];
   const separator = path.includes("?") ? "&" : "?";

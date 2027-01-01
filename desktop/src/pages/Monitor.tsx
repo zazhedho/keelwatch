@@ -4,25 +4,16 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
-import { Notice } from "../components/Notice";
-import { serviceStatus, StatusMark } from "../components/StatusMark";
+import { Icon } from "../components/Icon";
+import { LatencyChart } from "../components/LatencyChart";
+import { FormNotice, Notice } from "../components/Notice";
+import { outageReason } from "../components/OutagePanel";
+import { causeText, serviceStatus, statusIcon, StatusMark } from "../components/StatusMark";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
-import { formatDateTime, formatDuration, formatUptime } from "../lib/format";
+import { secondsSince } from "../lib/format";
+import { useText } from "../lib/i18n";
 import { getData, getPage, SessionGate } from "../lib/queries";
-import type { Check, Incident, Machine, Monitor as MonitorRecord, MonitorDetail } from "../lib/types";
-
-const reasonText: Record<string, string> = {
-  dns: "Nama layanan tidak ditemukan.",
-  connect: "Gagal terhubung.",
-  tls: "Sambungan aman gagal.",
-  timeout: "Waktu sambung habis.",
-  status: "Status HTTP tidak sesuai.",
-  blocked_address: "Alamat ini tidak dapat dipantau.",
-};
-
-function reason(kind: string | null) {
-  return kind ? reasonText[kind] ?? "Pemeriksaan gagal." : "Tidak pasti";
-}
+import type { Check, Incident, Latency, Machine, Monitor as MonitorRecord, MonitorDetail } from "../lib/types";
 
 export function Monitor({
   id,
@@ -31,16 +22,20 @@ export function Monitor({
 }: {
   id: string;
   gate: SessionGate;
-  onBack: (machineId?: string, message?: string) => void;
+  onBack: (machineId?: string, notice?: "serviceGone") => void;
 }) {
+  const { t, format } = useText();
   const queryClient = useQueryClient();
+  const [showChecks, setShowChecks] = useState(false);
   const monitor = useQuery({ queryKey: ["monitor", id], queryFn: () => getData<MonitorDetail>(gate, `/api/monitors/${id}`) });
   const machine = useQuery({
     queryKey: ["machine", monitor.data?.machine_id],
     queryFn: () => getData<Machine>(gate, `/api/machines/${monitor.data?.machine_id}`),
     enabled: !!monitor.data?.machine_id,
   });
+  const latency = useQuery({ queryKey: ["latency", id], queryFn: () => getData<Latency>(gate, `/api/monitors/${id}/latency`) });
   const checks = useInfiniteQuery({
+    enabled: showChecks,
     queryKey: ["checks", id],
     initialPageParam: 1,
     queryFn: ({ pageParam }) => getPage<Check>(gate, `/api/monitors/${id}/checks`, pageParam),
@@ -60,7 +55,7 @@ export function Monitor({
     queryClient.removeQueries({ queryKey: ["incidents", id] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
-    onBack(monitor.data?.machine_id, "Layanan tidak lagi tersedia.");
+    onBack(monitor.data?.machine_id, "serviceGone");
   };
   useEffect(() => {
     if ([monitor.error, machine.error, checks.error, incidents.error].some(isNotFound)) handleMissing();
@@ -70,6 +65,7 @@ export function Monitor({
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
     void queryClient.invalidateQueries({ queryKey: ["checks", id] });
+    void queryClient.invalidateQueries({ queryKey: ["latency", id] });
     void queryClient.invalidateQueries({ queryKey: ["incidents", id] });
   };
   const updateState = useMutation({
@@ -103,63 +99,83 @@ export function Monitor({
       focused.current = true;
     }
   }, [record]);
-  if (monitor.isPending) return <section className="page"><h1 tabIndex={-1}>Layanan</h1><p className="loading-line">Memuat layanan…</p></section>;
-  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>Layanan</h1><Notice>{formError(monitor.error) ?? "Layanan tidak bisa dimuat."}</Notice><button className="button" type="button" onClick={() => void monitor.refetch()}>Coba lagi</button></section>;
+  if (monitor.isPending) return <section className="page"><h1 tabIndex={-1}>{t.service.title}</h1><p className="loading-line">{t.service.loading}</p></section>;
+  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>{t.service.title}</h1><Notice>{formError(t, monitor.error) ?? t.service.failed}</Notice><button className="button" type="button" onClick={() => void monitor.refetch()}>{t.common.retry}</button></section>;
   const status = serviceStatus(record);
   const checkRows = [...new Map((checks.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((check) => [check.checked_at, check])).values()];
   const incidentRows = [...new Map((incidents.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((incident) => [incident.id, incident])).values()];
 
+  const back = <button className="text-button text-button--icon back-button" type="button" aria-label={t.service.back(machine.data?.name ?? t.service.backFallback)} onClick={() => onBack(record.machine_id)}><Icon name="back" />{machine.data?.name ?? t.server.title}</button>;
+  const situation = {
+    down: [t.detail.downFor(format.duration(secondsSince(record.down_since ?? ""))), outageReason(t, format, record)],
+    up: [t.status.up, t.detail.upText(format.latency(record.last_latency_ms))],
+    paused: [t.status.paused, t.detail.pausedText],
+    first: [t.status.first, t.detail.waitingText],
+    waiting: [t.status.waiting, t.detail.waitingText],
+    unknown: [t.status.unknown, t.detail.unknownText],
+  }[status];
+
   return (
-    <section className="page detail-page monitor-page">
-      <button className="text-button back-button" type="button" onClick={() => onBack(record.machine_id)}>Kembali ke {machine.data?.name ?? "server"}</button>
+    <section className="page detail-page">
+      {back}
       {monitor.error && monitor.dataUpdatedAt > 0 && <DataTimestamp updatedAt={monitor.dataUpdatedAt} error={monitor.error} />}
-      <header className="page-heading detail-heading">
-        <div><h1 tabIndex={-1}>{record.name}</h1><StatusMark status={status} /></div>
+      <header className="page-heading">
+        <div><h1 tabIndex={-1}>{record.name}</h1><p>{record.url}</p></div>
         <div className="action-row">
-          <button className="button button--small" type="button" onClick={() => setEditing(true)}>Ubah layanan</button>
-          <button className="button button--small" type="button" disabled={updateState.isPending} onClick={() => { if (!updateState.isPending) updateState.mutate(record.paused ? "resume" : "pause"); }}>{record.paused ? "Lanjutkan" : "Jeda"}</button>
-          <button className="button button--small" type="button" onClick={() => setConfirmDelete(true)}>Hapus layanan</button>
+          <button className="button button--small" type="button" disabled={updateState.isPending} onClick={() => { if (!updateState.isPending) updateState.mutate(record.paused ? "resume" : "pause"); }}>{record.paused ? t.service.resume : t.service.pause}</button>
+          <button className="button button--small" type="button" aria-label={t.service.edit} onClick={() => setEditing(true)}>{t.service.editShort}</button>
         </div>
       </header>
       {machine.error && machine.data && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
-      {updateState.error && <Notice>{formError(updateState.error) ?? "Status layanan gagal diubah."}</Notice>}
-      <p className="service-address">{record.url}</p>
-      <dl className="detail-metrics">
-        <div><dt>Cek terakhir</dt><dd>{record.last_checked_at ? formatDateTime(record.last_checked_at) : "Belum diperiksa"}</dd></div>
-        <div><dt>Waktu jawab</dt><dd>{record.last_latency_ms === null ? "–" : `${record.last_latency_ms} ms`}</dd></div>
-        {record.down_since && status === "down" && <div><dt>Mati sejak</dt><dd>{formatDateTime(record.down_since)} · {formatDuration((Date.now() - Date.parse(record.down_since)) / 1000)}</dd></div>}
-        {record.expected_status !== null && <div><dt>Status yang diharapkan</dt><dd>{record.expected_status}</dd></div>}
+      {updateState.error && <Notice>{formError(t, updateState.error) ?? t.service.stateFailed}</Notice>}
+      <section className={`panel panel--${status}`} aria-label={t.list.status}>
+        <Icon name={statusIcon[status]} /><div><strong>{situation[0]}</strong><span>{situation[1]}</span></div>
+      </section>
+      <dl className="facts" aria-label={t.detail.uptime}>
+        <div><dt>{t.detail.uptime}, {t.detail.day}</dt><dd>{format.uptime(record.uptime.day)}</dd></div>
+        <div><dt>{t.detail.week}</dt><dd>{format.uptime(record.uptime.week)}</dd></div>
+        <div><dt>{t.detail.month}</dt><dd>{format.uptime(record.uptime.month)}</dd></div>
+        <div><dt>{t.detail.lastCheck}</dt><dd>{record.last_checked_at ? format.moment(record.last_checked_at) : t.detail.never}</dd></div>
+        {record.expected_status !== null && <div><dt>{t.detail.expected}</dt><dd>{record.expected_status}</dd></div>}
       </dl>
-      <section className="detail-section" aria-labelledby="uptime-title">
-        <h2 id="uptime-title">Persentase hidup</h2>
-        <dl className="uptime-list"><div><dt>24 jam</dt><dd>{formatUptime(record.uptime.day)}</dd></div><div><dt>7 hari</dt><dd>{formatUptime(record.uptime.week)}</dd></div><div><dt>30 hari</dt><dd>{formatUptime(record.uptime.month)}</dd></div></dl>
-      </section>
-      <section className="detail-section" aria-labelledby="checks-title">
-        <h2 id="checks-title">Hasil cek</h2>
-        {checks.isError && !checks.data && <><Notice>{formError(checks.error) ?? "Hasil cek tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void checks.refetch()}>Coba lagi</button></>}
-        {checks.error && checks.data && <DataTimestamp updatedAt={checks.dataUpdatedAt} error={checks.error} />}
-        {checks.data && checkRows.length === 0 && <p className="empty-inline">Belum ada hasil cek.</p>}
-        {checkRows.length > 0 && <div className="history-list">{checkRows.map((check) => <article className="history-row" key={check.checked_at}>
-          <StatusMark status={check.outcome === "up" ? "up" : check.outcome === "down" ? "down" : "unknown"} />
-          <span>{formatDateTime(check.checked_at)}</span><span>{check.latency_ms === null ? "–" : `${check.latency_ms} ms`}</span><span>{check.status_code ?? "–"}</span>{check.outcome !== "up" && <span>{reason(check.error_kind)}</span>}
-        </article>)}</div>}
-        {checks.hasNextPage && <button className="button button--small" type="button" disabled={checks.isFetching} onClick={() => { if (!checks.isFetching) void checks.fetchNextPage(); }}>{checks.isFetching ? "Memuat…" : "Muat lagi"}</button>}
-      </section>
+      {!isNotFound(latency.error) && <section className="detail-section" aria-labelledby="latency-title">
+        <h2 id="latency-title">{t.chart.title}</h2>
+        {latency.isPending && <p className="loading-line">{t.common.loading}</p>}
+        {latency.isError && !latency.data && <><Notice>{formError(t, latency.error) ?? t.chart.failed}</Notice><button className="button button--small" type="button" onClick={() => void latency.refetch()}>{t.common.retry}</button></>}
+        {latency.error && latency.data && <DataTimestamp updatedAt={latency.dataUpdatedAt} error={latency.error} />}
+        {latency.data && <LatencyChart latency={latency.data} />}
+      </section>}
       <section className="detail-section" aria-labelledby="incidents-title">
-        <h2 id="incidents-title">Riwayat gangguan</h2>
-        {incidents.isError && !incidents.data && <><Notice>{formError(incidents.error) ?? "Riwayat gangguan tidak bisa dimuat."}</Notice><button className="button button--small" type="button" onClick={() => void incidents.refetch()}>Coba lagi</button></>}
+        <h2 id="incidents-title">{t.incidents.title}</h2>
+        {incidents.isError && !incidents.data && <><Notice>{formError(t, incidents.error) ?? t.incidents.failed}</Notice><button className="button button--small" type="button" onClick={() => void incidents.refetch()}>{t.common.retry}</button></>}
         {incidents.error && incidents.data && <DataTimestamp updatedAt={incidents.dataUpdatedAt} error={incidents.error} />}
-        {incidents.data && incidentRows.length === 0 && <p className="empty-inline">Belum ada gangguan.</p>}
-        {incidentRows.length > 0 && <div className="history-list">{incidentRows.map((incident) => <article className="history-row" key={incident.id}>
-          {incident.ended_at ? <span className="status status--up"><span aria-hidden="true">✓</span> Selesai</span> : <StatusMark status="down" />}<span>{formatDateTime(incident.started_at)}{incident.ended_at ? ` – ${formatDateTime(incident.ended_at)}` : " – masih berlangsung"}</span><span>{reason(incident.error_kind)}</span><span>{incident.status_code ?? "–"}</span>
-        </article>)}</div>}
-        {incidents.hasNextPage && <button className="button button--small" type="button" disabled={incidents.isFetching} onClick={() => { if (!incidents.isFetching) void incidents.fetchNextPage(); }}>{incidents.isFetching ? "Memuat…" : "Muat lagi"}</button>}
+        {incidents.data && incidentRows.length === 0 && <p className="empty-inline">{t.incidents.empty}</p>}
+        {incidentRows.map((incident) => <article className="incident-row" key={incident.id}>
+          <div><h3 className={incident.ended_at ? undefined : "ongoing"}>{incident.ended_at ? t.incidents.ended(format.duration((Date.parse(incident.ended_at) - Date.parse(incident.started_at)) / 1000)) : t.incidents.ongoing(format.duration(secondsSince(incident.started_at)))}</h3><p>{causeText(t, incident.error_kind, incident.status_code)}</p></div>
+          <time dateTime={incident.started_at}>{format.dateTime(incident.started_at)}</time>
+        </article>)}
+        {incidents.hasNextPage && <button className="button button--small" type="button" disabled={incidents.isFetching} onClick={() => { if (!incidents.isFetching) void incidents.fetchNextPage(); }}>{incidents.isFetching ? t.common.loading : t.common.loadMore}</button>}
       </section>
+      <section className="detail-section" aria-label={t.checks.title}>
+        <button className="text-button" type="button" aria-expanded={showChecks} onClick={() => setShowChecks((value) => !value)}>{showChecks ? t.checks.hide : t.checks.show}</button>
+        {showChecks && <>
+          {checks.isPending && <p className="loading-line">{t.common.loading}</p>}
+          {checks.isError && !checks.data && <><Notice>{formError(t, checks.error) ?? t.checks.failed}</Notice><button className="button button--small" type="button" onClick={() => void checks.refetch()}>{t.common.retry}</button></>}
+          {checks.error && checks.data && <DataTimestamp updatedAt={checks.dataUpdatedAt} error={checks.error} />}
+          {checks.data && checkRows.length === 0 && <p className="empty-inline">{t.checks.empty}</p>}
+          {checkRows.map((check) => <article className="check-row" key={check.checked_at}>
+            <StatusMark status={check.outcome} /><time dateTime={check.checked_at}>{format.dateTime(check.checked_at)}</time><span>{format.latency(check.latency_ms)}</span>
+            {check.outcome !== "up" && <span>{check.error_kind ? causeText(t, check.error_kind, check.status_code) : t.cause.uncertain}</span>}
+          </article>)}
+          {checks.hasNextPage && <button className="button button--small" type="button" disabled={checks.isFetching} onClick={() => { if (!checks.isFetching) void checks.fetchNextPage(); }}>{checks.isFetching ? t.common.loading : t.common.loadMore}</button>}
+        </>}
+      </section>
+      <button className="text-button text-button--danger" type="button" onClick={() => setConfirmDelete(true)}>{t.service.remove}</button>
       {editing && <MonitorFormDialog gate={gate} machineId={record.machine_id} initial={record} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); invalidateMonitorData(); }} />}
-      {confirmDelete && <Dialog title="Hapus layanan" busy={remove.isPending} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>
-        <p>Layanan {record.name} akan dihapus bersama hasil cek dan riwayat gangguan.</p>
-        {remove.error && <Notice>{formError(remove.error) ?? "Layanan tidak bisa dihapus."}</Notice>}
-        <div className="dialog-actions"><button className="button" type="button" disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>Batal</button><button className="button button--danger" type="button" disabled={remove.isPending} onClick={() => { if (!remove.isPending) remove.mutate(); }}>{remove.isPending ? "Menghapus…" : "Hapus layanan"}</button></div>
+      {confirmDelete && <Dialog title={t.service.remove} busy={remove.isPending} onClose={() => { if (!remove.isPending) setConfirmDelete(false); }}>
+        <p>{t.service.removeText(record.name)}</p>
+        {remove.error && <Notice>{formError(t, remove.error) ?? t.service.removeFailed}</Notice>}
+        <div className="dialog-actions"><button className="button" type="button" disabled={remove.isPending} onClick={() => setConfirmDelete(false)}>{t.common.cancel}</button><button className="button button--danger" type="button" disabled={remove.isPending} onClick={() => { if (!remove.isPending) remove.mutate(); }}>{remove.isPending ? t.common.deleting : t.service.remove}</button></div>
       </Dialog>}
     </section>
   );
@@ -178,11 +194,12 @@ export function MonitorFormDialog({
   onClose: () => void;
   onSaved: (monitor: MonitorRecord) => void;
 }) {
+  const { t } = useText();
   const [name, setName] = useState(initial?.name ?? "");
   const [url, setUrl] = useState(initial?.url ?? "");
   const [expectedStatus, setExpectedStatus] = useState(initial?.expected_status?.toString() ?? "");
   const statusInput = useRef<HTMLInputElement>(null);
-  const [statusError, setStatusError] = useState("");
+  const [statusError, setStatusError] = useState(false);
   const mutation = useMutation({
     mutationFn: () => gate.run(async () => {
       const expected = expectedStatus === "" && !statusInput.current?.validity.badInput ? null : Number(expectedStatus);
@@ -199,21 +216,21 @@ export function MonitorFormDialog({
     event.preventDefault();
     if (mutation.isPending) return;
     if (statusInput.current?.validity.badInput || (expectedStatus !== "" && (!/^\d+$/.test(expectedStatus) || Number(expectedStatus) < 100 || Number(expectedStatus) > 599))) {
-      setStatusError("Status harus berupa bilangan bulat antara 100 dan 599.");
+      setStatusError(true);
       statusInput.current?.focus();
       return;
     }
-    setStatusError("");
+    setStatusError(false);
     mutation.mutate();
   };
   return (
-    <Dialog title={initial ? "Ubah layanan" : "Tambah layanan"} busy={mutation.isPending} onClose={() => { if (!mutation.isPending) onClose(); }}>
+    <Dialog title={initial ? t.service.edit : t.service.add} busy={mutation.isPending} onClose={() => { if (!mutation.isPending) onClose(); }}>
       <form onSubmit={submit} noValidate>
-        <Field id="monitor-name" label="Nama layanan" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} error={fieldError(mutation.error, "name")} />
-        <Field id="monitor-url" label="Alamat layanan" type="url" required maxLength={2048} autoComplete="url" spellCheck={false} value={url} onChange={(event) => setUrl(event.target.value)} error={fieldError(mutation.error, "url")} />
-        <Field inputRef={statusInput} id="monitor-status" label="Status yang diharapkan (opsional)" type="number" min={100} max={599} step={1} value={expectedStatus} onChange={(event) => { setExpectedStatus(event.target.value); setStatusError(""); }} error={statusError || fieldError(mutation.error, "expected_status")} />
-        {formError(mutation.error) && <Notice>{formError(mutation.error) ?? "Permintaan gagal."}</Notice>}
-        <div className="dialog-actions"><button className="button" type="button" disabled={mutation.isPending} onClick={onClose}>Batal</button><button className="button button--primary" type="submit" disabled={mutation.isPending}>{mutation.isPending ? "Menyimpan…" : "Simpan layanan"}</button></div>
+        <Field id="monitor-name" label={t.service.name} required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} error={fieldError(t, mutation.error, "name")} />
+        <Field id="monitor-url" label={t.service.url} type="url" required maxLength={2048} autoComplete="url" spellCheck={false} value={url} onChange={(event) => setUrl(event.target.value)} error={fieldError(t, mutation.error, "url")} />
+        <Field inputRef={statusInput} id="monitor-status" label={t.service.expected} type="number" min={100} max={599} step={1} value={expectedStatus} onChange={(event) => { setExpectedStatus(event.target.value); setStatusError(false); }} error={statusError ? t.invalidStatus : fieldError(t, mutation.error, "expected_status")} />
+        <FormNotice error={mutation.error} />
+        <div className="dialog-actions"><button className="button" type="button" disabled={mutation.isPending} onClick={onClose}>{t.common.cancel}</button><button className="button button--primary" type="submit" disabled={mutation.isPending}>{mutation.isPending ? t.common.saving : t.service.save}</button></div>
       </form>
     </Dialog>
   );

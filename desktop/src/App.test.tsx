@@ -1,122 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearMocks } from "@tauri-apps/api/mocks";
 
 import { App } from "./App";
 import { DataTimestamp } from "./components/DataTimestamp";
 import { AppError } from "./lib/api";
+import { LanguageProvider } from "./lib/i18n";
+import { apiError, envelope, installIPC, machine, machineId, monitor, monitorId, page, profile, serviceRows, signedIn, signedOut, type Monitor, type Payload } from "./testing";
 
-type Payload = Record<string, unknown>;
-type Machine = {
-  id: string;
-  name: string;
-  note: string;
-  monitors: { up: number; down: number; pending: number; paused: number };
-  created_at: string;
-  updated_at: string;
-};
-type Monitor = {
-  id: string;
-  machine_id: string;
-  name: string;
-  url: string;
-  expected_status: number | null;
-  paused: boolean;
-  state: "pending" | "up" | "down";
-  down_since: string | null;
-  last_checked_at: string | null;
-  observed_at?: string;
-  last_latency_ms: number | null;
-  uptime_24h: number | null;
-  created_at: string;
-  updated_at: string;
-};
-
-const machineId = "11111111-1111-4111-8111-111111111111";
-const monitorId = "22222222-2222-4222-8222-222222222222";
-const profile = (permissions: string[] = [], role = "user") => ({
-  id: "33333333-3333-4333-8333-333333333333",
-  name: "Rani",
-  email: "rani@example.test",
-  role,
-  permissions,
-});
-const machine = (id = machineId): Machine => ({
-  id,
-  name: "VPS Utama",
-  note: "Produksi",
-  monitors: { up: 0, down: 1, pending: 0, paused: 0 },
-  created_at: "2026-12-31T03:00:00Z",
-  updated_at: "2026-12-31T03:00:00Z",
-});
-const monitor = (overrides: Partial<Monitor> = {}): Monitor => ({
-  id: monitorId,
-  machine_id: machineId,
-  name: "API",
-  url: "https://example.com/health",
-  expected_status: null,
-  paused: false,
-  state: "down",
-  down_since: "2026-12-31T03:00:00Z",
-  last_checked_at: "2026-12-31T03:01:00Z",
-  observed_at: "2026-12-31T03:02:00Z",
-  last_latency_ms: null,
-  uptime_24h: 98.2,
-  created_at: "2026-12-31T03:00:00Z",
-  updated_at: "2026-12-31T03:00:00Z",
-  ...overrides,
-});
-const serviceRows = (scope: Pick<typeof screen, "getAllByRole"> = screen) =>
-  scope.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent?.replace(/^. /, "")).reverse().join(": "));
-const logId = "00000000-0000-4000-8000-000000000000";
-const page = <T,>(data: T[], current_page = 1, next_page = false, limit = 100) => {
-  const total_data = next_page ? current_page * limit + 1 : Math.max(0, (current_page - 1) * limit + data.length);
-  return {
-    log_id: logId,
-    code: 200,
-    status: true,
-    message: "success",
-    data,
-    total_data,
-    total_pages: total_data === 0 ? 0 : Math.ceil(total_data / limit),
-    current_page,
-    next_page,
-    prev_page: current_page > 1,
-    limit,
-  };
-};
-const envelope = <T,>(data: T, code = 200) => ({
-  log_id: logId,
-  code,
-  status: true,
-  message: "success",
-  ...(data === undefined ? {} : { data }),
-});
-const apiError = (status: number, code: string, field: string | null = null) => ({
-  kind: "Api",
-  status,
-  errors: [{ field, code, message: "server text must stay hidden" }],
-});
-
-function installIPC(handler: (command: string, args: Payload) => unknown) {
-  mockIPC((command, payload) => handler(command, (payload ?? {}) as Payload));
-}
-
-function signedOut(handler: (command: string, args: Payload) => unknown) {
-  installIPC((command, args) => {
-    if (command === "session_state") return "signed_out";
-    return handler(command, args);
-  });
-}
-
-function signedIn(handler: (command: string, args: Payload) => unknown, permissions: string[] = [], role = "user") {
-  installIPC((command, args) => {
-    if (command === "session_state") return "signed_in";
-    if (command === "api_request" && args.path === "/api/auth/me") return envelope(profile(permissions, role));
-    return handler(command, args);
-  });
-}
+// These tests read the Indonesian texts; interface.test.tsx covers English and switching.
+beforeEach(() => localStorage.setItem("keelwatch.language", "id"));
 
 afterEach(() => {
   cleanup();
@@ -129,14 +23,14 @@ describe("desktop screens", () => {
     const updatedAt = Date.UTC(2027, 0, 1, 0, 0, 0);
     vi.useFakeTimers();
     vi.setSystemTime(updatedAt);
-    render(<DataTimestamp updatedAt={updatedAt} />);
+    render(<DataTimestamp updatedAt={updatedAt} />, { wrapper: LanguageProvider });
     expect(screen.getByText("Diperbarui 0 detik lalu")).toBeTruthy();
     act(() => vi.advanceTimersByTime(10_000));
     expect(screen.getByText("Diperbarui 10 detik lalu")).toBeTruthy();
   });
 
   it("keeps the last update time and tells the user to wait after a 429", () => {
-    render(<DataTimestamp updatedAt={Date.now()} error={new AppError("api", 429)} />);
+    render(<DataTimestamp updatedAt={Date.now()} error={new AppError("api", 429)} />, { wrapper: LanguageProvider });
     const notice = screen.getByRole("status");
     expect(notice.textContent).toContain("Data terakhir pukul");
     expect(notice.textContent).toContain("Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.");
@@ -146,7 +40,7 @@ describe("desktop screens", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2027, 0, 2, 8));
     const error = new AppError("offline");
-    const view = render(<DataTimestamp updatedAt={new Date(2027, 0, 1, 6, 39).valueOf()} error={error} />);
+    const view = render(<DataTimestamp updatedAt={new Date(2027, 0, 1, 6, 39).valueOf()} error={error} />, { wrapper: LanguageProvider });
     expect(screen.getByRole("status").textContent).toContain("1 Jan 2027");
     view.rerender(<DataTimestamp updatedAt={new Date(2027, 0, 2, 6, 39).valueOf()} error={error} />);
     expect(screen.getByRole("status").textContent).toContain("Data terakhir pukul 06.39");
@@ -183,6 +77,7 @@ describe("desktop screens", () => {
       if (path === `/api/machines/${machineId}`) return envelope(machine());
       if (path.startsWith("/api/monitors?")) return page([healthy, pending, stale, noResponse, ...(outage ? [monitor()] : [])]);
       if (path === "/api/monitors/stale") return envelope({ ...stale, uptime: { day: null, week: null, month: null } });
+      if (path === "/api/monitors/stale/latency") throw apiError(404, "not_found");
       if (path.startsWith("/api/monitors/stale/")) return page([], 1, false, 20);
       throw new Error(`Unexpected path: ${path}`);
     });
@@ -192,7 +87,7 @@ describe("desktop screens", () => {
     expect(serviceRows()).toEqual(["No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
     outage = true;
     await user.click(screen.getByRole("button", { name: "Perbarui" }));
-    expect(await screen.findByText("1 layanan mati")).toBeTruthy();
+    expect(await screen.findByText("1 dari 5 layanan mati")).toBeTruthy();
     expect(serviceRows()[0]).toBe("API: Mati");
     expect(screen.getByText("2 layanan tidak pasti")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "VPS Utama" }));
@@ -282,7 +177,7 @@ describe("desktop screens", () => {
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
     await user.type(screen.getByLabelText("Password"), "StrongPass#9");
     await user.click(screen.getByRole("button", { name: "Masuk" }));
-    expect(await screen.findByRole("heading", { name: "Ringkasan" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
   });
 
   it("puts down services first and treats a new service as waiting for its first check", async () => {
@@ -299,13 +194,13 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${String(args.path)}`);
     });
     render(<App />);
-    const down = await screen.findByRole("row", { name: /Mati API/ });
+    const down = await screen.findByRole("row", { name: /Mati.*API/ });
     expect(down).toBeTruthy();
     const rows = serviceRows();
     expect(rows).toEqual(["API: Mati", "Menunggu: Menunggu cek pertama", "Hidup: Hidup"]);
-    expect(screen.getByText("1 layanan mati")).toBeTruthy();
-    expect(within(down).getAllByRole("cell")[2].textContent).toMatch(/\d+ (hari|jam|menit)|kurang dari/);
-    const alive = within(screen.getByRole("row", { name: /Hidup Hidup/ })).getAllByRole("cell").slice(3);
+    expect(screen.getByText("1 dari 3 layanan mati")).toBeTruthy();
+    expect(within(down).getAllByRole("cell")[0]!.textContent).toMatch(/^Mati\d+ (hari|jam|mnt)$/);
+    const alive = within(screen.getByRole("button", { name: "Hidup" }).closest<HTMLElement>("[role=row]")!).getAllByRole("cell").slice(3);
     expect(alive.map((cell) => cell.textContent)).toEqual(["81 ms", "100%"]);
   });
 
@@ -328,12 +223,12 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${path}`);
     });
     render(<App />);
-    const groups = await screen.findAllByRole("region");
-    const machineGroups = groups.filter((node) => node.classList.contains("machine-group"));
+    await screen.findByRole("table");
+    const machineGroups = screen.getAllByRole("rowgroup").slice(1);
     expect(machineGroups.map((node) => node.textContent?.includes("Down") ? "Down" : "Aman")).toEqual(["Down", "Aman"]);
-    const rows = serviceRows(within(machineGroups[0]));
+    const rows = serviceRows(within(machineGroups[0]!));
     expect(rows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
-    await user.click(within(machineGroups[0]).getByRole("button", { name: "Down" }));
+    await user.click(within(machineGroups[0]!).getByRole("button", { name: "Down" }));
     expect(await screen.findByRole("heading", { name: "Down" })).toBeTruthy();
     const detailRows = serviceRows();
     expect(detailRows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
@@ -409,6 +304,7 @@ describe("desktop screens", () => {
       if (command === "api_request" && args.method === "POST" && args.path === "/api/machines") {
         throw apiError(400, "too_long", "name");
       }
+      if (command === "api_request" && args.method === "GET") return page([]);
       throw new Error(`Unexpected command: ${command}`);
     });
     render(<App />);
@@ -485,14 +381,14 @@ describe("desktop screens", () => {
     missing = true;
     await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
     expect(await screen.findByText("Server tidak lagi tersedia.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Ringkasan" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Satu-satunya layanan mati" })).toBeTruthy();
     missing = false;
     await user.click(screen.getByRole("button", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Hapus server" }));
     const dialog = await screen.findByRole("dialog", { name: "Hapus server" });
     await user.click(within(dialog).getByRole("button", { name: "Hapus server" }));
     expect(await screen.findByText("Server tidak lagi tersedia.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Ringkasan" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Satu-satunya layanan mati" })).toBeTruthy();
   });
 
   it("returns to the server or overview when a service disappears", async () => {
@@ -529,7 +425,7 @@ describe("desktop screens", () => {
     expect(screen.getByRole("heading", { name: "VPS Utama" })).toBeTruthy();
   });
 
-  it("shows uncertain checks without a fake reason and ended incidents as Selesai", async () => {
+  it("shows uncertain checks without a fake reason and the length of ended incidents", async () => {
     const user = userEvent.setup();
     const incident = { id: "99999999-9999-4999-8999-999999999999", started_at: "2026-12-31T03:00:00Z", ended_at: "2026-12-31T03:05:00Z", error_kind: "status", status_code: 500 };
     signedIn((command, args) => {
@@ -548,12 +444,14 @@ describe("desktop screens", () => {
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
     const checks = await screen.findByRole("region", { name: "Hasil cek" });
-    expect(within(checks).getAllByText("Tidak pasti")).toHaveLength(2);
-    expect(within(checks).queryByText("Pemeriksaan gagal.")).toBeNull();
+    expect(await within(checks).findByText("Tidak pasti")).toBeTruthy();
+    expect(within(checks).getByText("Hasil tidak pasti")).toBeTruthy();
+    expect(within(checks).queryByText("Pemeriksaan gagal")).toBeNull();
     const incidents = screen.getByRole("region", { name: "Riwayat gangguan" });
-    expect(within(incidents).getByText("Selesai")).toBeTruthy();
-    expect(within(incidents).queryByText("Hidup")).toBeNull();
+    expect(within(incidents).getByText("Mati 5 menit")).toBeTruthy();
+    expect(within(incidents).queryByText(/Masih berlangsung/)).toBeNull();
     expect(screen.getAllByText("98,21%")).toHaveLength(1);
     expect(screen.getByText("Cek terakhir")).toBeTruthy();
   });
@@ -585,8 +483,9 @@ describe("desktop screens", () => {
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "API" }));
+    await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
     const checks = await screen.findByRole("region", { name: "Hasil cek" });
-    await user.click(within(checks).getByRole("button", { name: "Muat lagi" }));
+    await user.click(await within(checks).findByRole("button", { name: "Muat lagi" }));
     const loading = within(checks).getByRole("button", { name: "Memuat…" });
     expect(loading.hasAttribute("disabled")).toBe(true);
     fireEvent.click(loading);
@@ -599,7 +498,7 @@ describe("desktop screens", () => {
     const incidents = screen.getByRole("region", { name: "Riwayat gangguan" });
     await user.click(within(incidents).getByRole("button", { name: "Muat lagi" }));
     await waitFor(() => expect(within(incidents).getAllByRole("article")).toHaveLength(2));
-    expect(within(incidents).getAllByText("500")).toHaveLength(1);
+    expect(within(incidents).getAllByText("Menjawab dengan status 500")).toHaveLength(1);
   });
 
   it("routes superadmins with empty permissions to the user list", async () => {
@@ -609,10 +508,10 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected command: ${command}`);
     }, [], "superadmin");
     render(<App />);
-    await screen.findByRole("heading", { name: "Ringkasan" });
-    expect(screen.getByRole("button", { name: "Pengguna" })).toBeTruthy();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Pengguna" }));
-    expect(await screen.findByRole("heading", { name: "Undang pengguna" })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    expect(await screen.findByText("Belum ada pengguna.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undang pengguna" })).toBeTruthy();
   });
 
@@ -637,7 +536,8 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected command: ${command}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Akun" }));
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("button", { name: "Ganti password" }));
     const password = await screen.findByLabelText("Password baru");
     const hint = screen.getByText(/Gunakan 8–64 karakter/);
     expect(password.getAttribute("aria-describedby")).toContain(hint.id);
@@ -779,11 +679,12 @@ describe("desktop screens", () => {
     expect(screen.queryByRole("link", { name: "https://example.com/health" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Jeda" }));
     expect(await screen.findByRole("button", { name: "Lanjutkan" })).toBeTruthy();
-    expect(screen.getByText("Jeda")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Status" })).getByText("Jeda")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Lanjutkan" }));
     expect(await screen.findByRole("button", { name: "Jeda" })).toBeTruthy();
     expect(screen.getByText("Menunggu cek pertama")).toBeTruthy();
-    await waitFor(() => expect(checkReads).toBeGreaterThan(1));
+    await user.click(screen.getByRole("button", { name: "Lihat semua hasil cek" }));
+    await waitFor(() => expect(checkReads).toBe(1));
     await waitFor(() => expect(incidentReads).toBeGreaterThan(1));
     await user.click(screen.getByRole("button", { name: "Ubah layanan" }));
     const edit = await screen.findByRole("dialog", { name: "Ubah layanan" });
@@ -792,10 +693,10 @@ describe("desktop screens", () => {
     await user.type(name, "API baru");
     await user.click(within(edit).getByRole("button", { name: "Simpan layanan" }));
     expect(await screen.findByRole("heading", { name: "API baru" })).toBeTruthy();
-    await waitFor(() => expect(checkReads).toBeGreaterThan(2));
+    await waitFor(() => expect(checkReads).toBeGreaterThan(1));
     await waitFor(() => expect(incidentReads).toBeGreaterThan(2));
     const checksSection = screen.getByRole("region", { name: "Hasil cek" });
-    expect(within(checksSection).getByText("Status HTTP tidak sesuai.")).toBeTruthy();
+    expect(within(checksSection).getByText("Menjawab dengan status 500")).toBeTruthy();
     await user.click(within(checksSection).getByRole("button", { name: "Muat lagi" }));
     expect(await within(checksSection).findByText("7 ms")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Hapus layanan" }));
@@ -813,10 +714,12 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected command: ${command}`);
     }, ["users:list", "users:create"]);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("button", { name: "Undang pengguna" }));
     await user.type(await screen.findByLabelText("Nama pengguna"), "Bima");
     await user.type(screen.getByLabelText("Email pengguna"), "bima@example.test");
-    await user.click(screen.getByRole("button", { name: "Undang pengguna" }));
+    await user.click(screen.getByRole("button", { name: "Kirim undangan" }));
     expect(await screen.findByText("Email undangan diminta")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Kirim ulang" }));
     expect(await screen.findAllByText("Email undangan diminta")).toHaveLength(1);
@@ -844,35 +747,37 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected command: ${command}`);
     }, ["users:list", "users:create"]);
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("button", { name: "Pengguna" }));
+    await user.click(await screen.findByRole("button", { name: "Undang pengguna" }));
     await user.type(await screen.findByLabelText("Nama pengguna"), "Bima");
     await user.type(screen.getByLabelText("Email pengguna"), "bima@example.test");
-    await user.click(screen.getByRole("button", { name: "Undang pengguna" }));
+    await user.click(screen.getByRole("button", { name: "Kirim undangan" }));
     expect(await screen.findByText(/Akun sudah dibuat/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Undang pengguna" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kirim undangan" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Kirim ulang" }));
     expect(await screen.findByText("Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.")).toBeTruthy();
     expect(inviteCalls).toBe(1);
     expect(resendCalls).toBe(1);
     await user.click(screen.getByRole("button", { name: "Kirim ulang" }));
     expect(await screen.findAllByText("Email undangan diminta")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Undang pengguna" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kirim undangan" })).toBeNull();
     expect(resendEmails).toEqual(["bima@example.test", "bima@example.test"]);
     expect(userListCalls).toBeGreaterThan(1);
     const email = screen.getByLabelText("Email pengguna");
     await user.clear(email);
     await user.type(email, "bima-baru@example.test");
-    expect(screen.getByRole("button", { name: "Undang pengguna" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Kirim undangan" })).toBeTruthy();
   });
 
   it("hides Pengguna when the profile has no users permission", async () => {
     signedIn(() => page([]));
     render(<App />);
-    await screen.findByRole("heading", { name: "Ringkasan" });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Pengaturan" }));
     expect(screen.queryByRole("button", { name: "Pengguna" })).toBeNull();
   });
 
-  it("changes the password, ends sessions, and ends the current session at login", async () => {
+  it("changes the password, signs out other devices, and returns to login after signing out", async () => {
     const user = userEvent.setup();
     const currentSession = { id: "77777777-7777-4777-8777-777777777777", ip: "127.0.0.1", user_agent: "Keelwatch", login_at: "2026-12-31T03:00:00Z", last_activity: "2026-12-31T03:01:00Z", current: true };
     const oldSession = { ...currentSession, id: "88888888-8888-4888-8888-888888888888", user_agent: "Other device", current: false };
@@ -892,27 +797,28 @@ describe("desktop screens", () => {
         remaining = [currentSession];
         return envelope(undefined);
       }
-      if (args.path === `/api/auth/sessions/${currentSession.id}` && args.method === "DELETE") {
-        calls.push("end_current");
-        remaining = [];
+      if (args.path === `/api/auth/sessions/${oldSession.id}` && args.method === "DELETE") {
+        calls.push("end_one");
+        remaining = [currentSession, { ...oldSession, id: "99999999-9999-4999-8999-999999999999", user_agent: "Third device" }];
         return envelope(undefined);
       }
       throw new Error(`Unexpected request: ${String(args.method)} ${String(args.path)}`);
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Akun" }));
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(screen.getByRole("button", { name: "Ganti password" }));
     await user.type(await screen.findByLabelText("Password saat ini"), "OldPass#9");
     await user.type(screen.getByLabelText("Password baru"), "NewPass#8");
     await user.click(screen.getByRole("button", { name: "Simpan password" }));
-    await waitFor(() => expect(screen.getByLabelText("Password saat ini")).toHaveProperty("value", ""));
-    expect(screen.getByLabelText("Password baru")).toHaveProperty("value", "");
-    await user.click(screen.getByRole("button", { name: "Akhiri sesi lain" }));
-    await waitFor(() => expect(calls).toContain("end_others"));
-    await user.click(screen.getByRole("button", { name: "Akhiri sesi" }));
-    const dialog = await screen.findByRole("dialog", { name: "Akhiri sesi" });
-    await user.click(within(dialog).getByRole("button", { name: "Akhiri sesi" }));
+    expect(await screen.findByText("Password sudah diganti.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Keluarkan Keelwatch" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Keluarkan Other device" }));
+    await user.click(await screen.findByRole("button", { name: "Keluarkan semua yang lain" }));
+    await waitFor(() => expect(screen.queryByText("Third device")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Keluar" }));
     expect(await screen.findByLabelText("Email")).toBeTruthy();
-    expect(calls).toEqual(["change_password", "end_others", "end_current", "logout"]);
+    expect(calls).toEqual(["change_password", "end_one", "end_others", "logout"]);
   });
 
   it("returns to login when signed out and removes the previous account's data", async () => {
@@ -948,6 +854,7 @@ describe("desktop screens", () => {
     await user.click(screen.getByRole("button", { name: "Masuk" }));
     expect(await screen.findByText("Layanan Bima")).toBeTruthy();
     expect(screen.queryByText("API")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Pengaturan" }));
     expect(screen.getByText("Bima")).toBeTruthy();
   });
 });
@@ -971,7 +878,8 @@ describe("failed lists", () => {
     expect(screen.queryByText(/Belum ada layanan/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Kembali ke ringkasan" }));
     await user.click(await screen.findByRole("button", { name: "API" }));
-    await waitFor(() => expect(screen.getAllByText("Permintaan gagal. Coba lagi.")).toHaveLength(2));
+    await user.click(await screen.findByRole("button", { name: "Lihat semua hasil cek" }));
+    await waitFor(() => expect(screen.getAllByText("Permintaan gagal. Coba lagi.")).toHaveLength(3));
     expect(screen.queryByText("Belum ada hasil cek.")).toBeNull();
     expect(screen.queryByText("Belum ada gangguan.")).toBeNull();
   });
@@ -980,7 +888,7 @@ describe("failed lists", () => {
     signedIn((command, args) => command === "api_request" && String(args.path).startsWith("/api/machines?") ? page([machine()]) : page([monitor()]));
     render(<App />);
     await screen.findByRole("button", { name: "API" });
-    for (const name of ["Status", "Layanan", "Lama mati", "Waktu jawab", "Hidup 24 jam"]) {
+    for (const name of ["Status", "Layanan", "24 jam terakhir", "Waktu jawab", "Hidup 24 jam"]) {
       expect(screen.getByRole("columnheader", { name })).toBeTruthy();
     }
   });

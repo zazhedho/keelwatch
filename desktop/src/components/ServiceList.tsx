@@ -1,23 +1,39 @@
-import { formatDuration, formatUptime } from "../lib/format";
-import type { Monitor } from "../lib/types";
+import type { ReactNode } from "react";
+
+import { secondsSince } from "../lib/format";
+import { useText } from "../lib/i18n";
+import type { HistoryHour, Monitor } from "../lib/types";
 import { serviceStatus, StatusMark } from "./StatusMark";
 
-export function ServiceList({ monitors, onOpen }: { monitors: Monitor[]; onOpen: (id: string) => void }) {
-  return (
-    <div className="service-list">
-      <table>
-        <thead><tr><th scope="col">Status</th><th scope="col">Layanan</th><th scope="col">Lama mati</th><th scope="col">Waktu jawab</th><th scope="col">Hidup 24 jam</th></tr></thead>
-        <tbody>{monitors.map((monitor) => {
-          const status = serviceStatus(monitor);
-          return <tr key={monitor.id}>
-            <td><StatusMark status={status} /></td>
-            <td><button className="service-name" type="button" onClick={() => onOpen(monitor.id)}>{monitor.name}</button></td>
-            <td>{status === "down" && monitor.down_since ? formatDuration((Date.now() - Date.parse(monitor.down_since)) / 1000) : "–"}</td>
-            <td>{monitor.last_latency_ms === null ? "–" : `${monitor.last_latency_ms} ms`}</td>
-            <td>{formatUptime(monitor.uptime_24h)}</td>
-          </tr>;
-        })}</tbody>
-      </table>
-    </div>
-  );
+function HistoryStrip({ history }: { history: HistoryHour[] }) {
+  const { t } = useText();
+  const hours = { up: 0, down: 0, unknown: 0, none: 0 };
+  for (const hour of history) hours[hour] += 1;
+  const label = t.history.summary(hours);
+  return <span className="strip" role="img" aria-label={label} title={label}>{history.map((hour, index) => <i key={index} className={`strip-${hour}`} />)}</span>;
+}
+
+// Roles are explicit because the phone layout turns the rows into grids.
+export function ServiceTable({ children }: { children: ReactNode }) {
+  const { t } = useText();
+  return <div className="service-table" role="table" aria-label={t.list.label}>
+    <div role="rowgroup"><div className="service-row service-head" role="row">
+      {[t.list.status, t.list.service, t.list.history, t.list.latency, t.list.uptime].map((name) => <span key={name} role="columnheader">{name}</span>)}
+    </div></div>
+    {children}
+  </div>;
+}
+
+export function ServiceRows({ monitors, onOpen }: { monitors: Monitor[]; onOpen: (id: string) => void }) {
+  const { format } = useText();
+  return <>{monitors.map((monitor) => {
+    const status = serviceStatus(monitor);
+    return <div className="service-row" role="row" key={monitor.id}>
+      <span role="cell"><StatusMark status={status} />{status === "down" && monitor.down_since && <small>{format.shortDuration(secondsSince(monitor.down_since))}</small>}</span>
+      <span role="cell"><button className="service-name" type="button" onClick={() => onOpen(monitor.id)}>{monitor.name}</button><small>{monitor.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</small></span>
+      <span role="cell">{monitor.history?.length ? <HistoryStrip history={monitor.history} /> : "–"}</span>
+      <span role="cell">{format.latency(monitor.last_latency_ms)}</span>
+      <span role="cell">{format.uptime(monitor.uptime_24h)}</span>
+    </div>;
+  })}</>;
 }

@@ -4,78 +4,90 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../components/Dialog";
 import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
-import { Notice } from "../components/Notice";
+import { LanguageSwitch } from "../components/LanguageSwitch";
+import { FormNotice, Notice } from "../components/Notice";
 import { api, fieldError, formError } from "../lib/api";
-import { formatDateTime } from "../lib/format";
-import { getData, SessionGate } from "../lib/queries";
-import type { Profile, Session } from "../lib/types";
+import { useText, type Language } from "../lib/i18n";
+import { getData, sendData, SessionGate } from "../lib/queries";
+import type { Profile, Session, Settings } from "../lib/types";
 
 export function Account({ gate, profile }: { gate: SessionGate; profile: Profile }) {
+  const { t, format } = useText();
   const queryClient = useQueryClient();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: () => getData<Session[]>(gate, "/api/auth/sessions") });
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [ending, setEnding] = useState<Session | null>(null);
-  const change = useMutation({
-    mutationFn: () => gate.run(() => api.changePassword(currentPassword, newPassword)),
-    onSuccess: () => {
-      setCurrentPassword("");
-      setNewPassword("");
-      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
-    },
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(false);
+  const saveLanguage = useMutation({
+    mutationFn: (language: Language) => sendData<Settings>(gate, "PUT", "/api/settings", { language }),
+    onMutate: () => queryClient.cancelQueries({ queryKey: ["settings"] }),
+    onSuccess: (settings) => queryClient.setQueryData(["settings"], settings),
   });
   const signOut = useMutation({
     mutationFn: () => gate.run(() => api.logout()),
     onSuccess: () => gate.expire(),
   });
+  const refreshSessions = () => queryClient.invalidateQueries({ queryKey: ["sessions"] });
   const endSession = useMutation({
-    mutationFn: (session: Session) => gate.run(async () => {
-      await api.request("DELETE", `/api/auth/sessions/${session.id}`);
-      if (session.current) await api.logout();
-      return session.current;
-    }),
-    onSuccess: (current) => {
-      if (current) gate.expire();
-      else void queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      setEnding(null);
-    },
+    mutationFn: (session: Session) => gate.run(async () => { await api.request("DELETE", `/api/auth/sessions/${session.id}`); }),
+    onSuccess: refreshSessions,
   });
   const endOthers = useMutation({
     mutationFn: () => gate.run(async () => { await api.request("DELETE", "/api/auth/sessions"); }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+    onSuccess: refreshSessions,
+  });
+  const ending = endSession.isPending || endOthers.isPending;
+  const endError = endSession.error ?? endOthers.error;
+
+  return <>
+    <div className="setting-row">
+      <div><h2>{profile.name}</h2><p>{profile.email}</p></div>
+      <button className="button button--small" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? t.settings.signingOut : t.settings.signOut}</button>
+    </div>
+    {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
+    <div className="setting-row">
+      <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
+      <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => saveLanguage.mutate(language)} />
+    </div>
+    {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
+    <div className="setting-row">
+      <div><h2>{t.settings.password}</h2><p>{t.settings.passwordHint}</p></div>
+      <button className="button button--small" type="button" aria-label={t.settings.changePassword} onClick={() => { setPasswordChanged(false); setChangingPassword(true); }}>{t.settings.change}</button>
+    </div>
+    {passwordChanged && <Notice tone="info">{t.settings.passwordChanged}</Notice>}
+    <section className="detail-section" aria-labelledby="sessions-title">
+      <div className="section-heading"><h2 id="sessions-title">{t.settings.devices}</h2>{sessions.data?.some((session) => !session.current) && <button className="text-button" type="button" disabled={ending} onClick={() => endOthers.mutate()}>{t.settings.endOthers}</button>}</div>
+      {sessions.isPending && <p className="loading-line">{t.settings.devicesLoading}</p>}
+      {sessions.isError && !sessions.data && <><Notice>{formError(t, sessions.error) ?? t.settings.devicesFailed}</Notice><button className="button" type="button" onClick={() => void sessions.refetch()}>{t.common.retry}</button></>}
+      {sessions.error && sessions.data && <DataTimestamp updatedAt={sessions.dataUpdatedAt} error={sessions.error} />}
+      {endError && <Notice>{formError(t, endError) ?? t.settings.endFailed}</Notice>}
+      {sessions.data?.length === 0 && <p className="empty-inline">{t.settings.devicesEmpty}</p>}
+      {sessions.data?.map((session) => {
+        const device = session.user_agent || t.settings.otherDevice;
+        return <article className="setting-row" key={session.id}>
+          <div><h3>{session.current ? t.settings.thisDevice : device}</h3><p>{session.ip}</p><p>{t.settings.deviceTimes(format.dateTime(session.login_at), format.dateTime(session.last_activity))}</p></div>
+          {!session.current && <button className="button button--small" type="button" disabled={ending} aria-label={t.settings.endSession(device)} onClick={() => endSession.mutate(session)}>{t.settings.endSessionShort}</button>}
+        </article>;
+      })}
+    </section>
+    {changingPassword && <PasswordDialog gate={gate} onClose={() => setChangingPassword(false)} onSaved={() => { setChangingPassword(false); setPasswordChanged(true); void refreshSessions(); }} />}
+  </>;
+}
+
+function PasswordDialog({ gate, onClose, onSaved }: { gate: SessionGate; onClose: () => void; onSaved: () => void }) {
+  const { t } = useText();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const change = useMutation({
+    mutationFn: () => gate.run(() => api.changePassword(currentPassword, newPassword)),
+    onSuccess: onSaved,
   });
   const submit = (event: FormEvent) => { event.preventDefault(); if (!change.isPending) change.mutate(); };
-
-  return (
-    <section className="page account-page">
-      <header className="page-heading"><h1 tabIndex={-1}>Akun</h1><p>{profile.name} · {profile.email}</p></header>
-      <section className="form-section" aria-labelledby="password-title">
-        <h2 id="password-title">Ganti password</h2>
-        <form className="compact-form" onSubmit={submit} noValidate>
-          <Field id="current-password" label="Password saat ini" type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} error={fieldError(change.error, "current_password")} />
-          <Field id="new-password" label="Password baru" type="password" autoComplete="new-password" required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} hint="Gunakan 8–64 karakter. Tambahkan sedikitnya satu huruf kecil (a–z), satu huruf besar (A–Z), satu angka (0–9), dan satu simbol. Jangan gunakan nama lengkap, bagian nama yang terdiri dari 3 karakter atau lebih, atau bagian alamat email sebelum @ yang terdiri dari 3 karakter atau lebih. Hindari tiga huruf atau angka naik atau turun berurutan, serta tiga angka sama berturut-turut. Password baru harus berbeda dari password saat ini." error={fieldError(change.error, "new_password")} />
-          {formError(change.error) && <Notice>{formError(change.error) ?? "Password tidak dapat diganti."}</Notice>}
-          <button className="button button--primary" type="submit" disabled={change.isPending}>{change.isPending ? "Menyimpan…" : "Simpan password"}</button>
-        </form>
-      </section>
-      <section className="detail-section" aria-labelledby="sessions-title">
-        <div className="section-heading"><h2 id="sessions-title">Sesi masuk</h2><button className="button button--small" type="button" disabled={endOthers.isPending || !sessions.data?.some((session) => !session.current)} onClick={() => { if (!endOthers.isPending) endOthers.mutate(); }}>{endOthers.isPending ? "Mengakhiri…" : "Akhiri sesi lain"}</button></div>
-        {sessions.isPending && <p className="loading-line">Memuat sesi…</p>}
-        {sessions.isError && !sessions.data && <><Notice>{formError(sessions.error) ?? "Sesi tidak bisa dimuat."}</Notice><button className="button" type="button" onClick={() => void sessions.refetch()}>Coba lagi</button></>}
-        {sessions.error && sessions.data && <DataTimestamp updatedAt={sessions.dataUpdatedAt} error={sessions.error} />}
-        {sessions.data?.length === 0 && <p className="empty-inline">Tidak ada sesi aktif.</p>}
-        {sessions.data && <div className="session-list">{sessions.data.map((session) => <article className="session-row" key={session.id}>
-          <div><h3>{session.current ? "Perangkat ini" : session.user_agent || "Perangkat lain"}</h3><p>{session.ip}</p><p className="user-meta">Masuk {formatDateTime(session.login_at)} · Aktif {formatDateTime(session.last_activity)}</p></div>
-          <button className="button button--small" type="button" onClick={() => setEnding(session)}>Akhiri sesi</button>
-        </article>)}</div>}
-      </section>
-      {signOut.error && <Notice>{formError(signOut.error) ?? "Keluar gagal."}</Notice>}
-      <button className="button" type="button" disabled={signOut.isPending} onClick={() => { if (!signOut.isPending) signOut.mutate(); }}>{signOut.isPending ? "Keluar…" : "Keluar"}</button>
-      {ending && <Dialog title="Akhiri sesi" busy={endSession.isPending} onClose={() => { if (!endSession.isPending) setEnding(null); }}>
-        <p>{ending.current ? "Sesi ini akan berakhir dan Anda kembali ke halaman masuk." : `Sesi ${ending.user_agent || ending.ip} akan berakhir.`}</p>
-        {endSession.error && <Notice>{formError(endSession.error) ?? "Sesi tidak dapat diakhiri."}</Notice>}
-        <div className="dialog-actions"><button className="button" type="button" disabled={endSession.isPending} onClick={() => setEnding(null)}>Batal</button><button className="button button--danger" type="button" disabled={endSession.isPending} onClick={() => { if (!endSession.isPending) endSession.mutate(ending); }}>{endSession.isPending ? "Mengakhiri…" : "Akhiri sesi"}</button></div>
-      </Dialog>}
-    </section>
-  );
+  return <Dialog title={t.settings.changePassword} busy={change.isPending} onClose={onClose}>
+    <form onSubmit={submit} noValidate>
+      <Field id="current-password" label={t.settings.currentPassword} type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} error={fieldError(t, change.error, "current_password")} />
+      <Field id="new-password" label={t.settings.newPassword} type="password" autoComplete="new-password" required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} hint={t.settings.passwordRules} error={fieldError(t, change.error, "new_password")} />
+      <FormNotice error={change.error} />
+      <div className="dialog-actions"><button className="button" type="button" disabled={change.isPending} onClick={onClose}>{t.common.cancel}</button><button className="button button--primary" type="submit" disabled={change.isPending}>{change.isPending ? t.common.saving : t.settings.savePassword}</button></div>
+    </form>
+  </Dialog>;
 }

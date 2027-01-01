@@ -17,6 +17,8 @@ export type Machine = {
   updated_at: string;
 };
 
+export type HistoryHour = "up" | "down" | "unknown" | "none";
+
 export type Monitor = {
   id: string;
   machine_id: string;
@@ -30,6 +32,10 @@ export type Monitor = {
   observed_at?: string;
   last_latency_ms: number | null;
   uptime_24h: number | null;
+  // A server older than the app leaves out the next three.
+  history?: HistoryHour[];
+  down_error_kind?: string | null;
+  down_status_code?: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -37,6 +43,13 @@ export type Monitor = {
 export type MonitorDetail = Monitor & {
   uptime: { day: number | null; week: number | null; month: number | null };
 };
+
+export type Latency = {
+  observed_at: string;
+  points: { started_at: string; latency_ms: number | null; down: boolean }[];
+};
+
+export type Settings = { language: string };
 
 export type Check = {
   checked_at: string;
