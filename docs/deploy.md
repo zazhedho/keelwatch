@@ -89,6 +89,16 @@ sudo docker network inspect keelwatch --format '{{(index .IPAM.Config 0).Subnet}
 The last command must print `172.30.250.0/24 172.30.250.1`. If that subnet overlaps a host route, choose a free subnet
 and update the Compose network, PostgreSQL/Redis bind and allow rules, and `TRUSTED_PROXIES` together.
 
+After a reboot, PostgreSQL and Redis can start before Docker creates this address. Redis then refuses to start, and
+PostgreSQL runs without listening on the bridge. Let services bind to an address that does not exist yet:
+
+```bash
+echo 'net.ipv4.ip_nonlocal_bind = 1' | sudo tee /etc/sysctl.d/90-keelwatch.conf
+sudo sysctl --system
+```
+
+Before going live, reboot the VPS once and repeat the checks in sections 3, 4 and 6.
+
 ## 3. Create the PostgreSQL database and role
 
 Configure PostgreSQL to listen on `127.0.0.1` and `172.30.250.1`, not on wildcard addresses. Add this rule to
@@ -188,7 +198,7 @@ curl -fsS http://127.0.0.1:18090/workerz
 ```
 
 The Compose health check checks that the image's PID 1 is alive; the runtime image has no curl. `/readyz` checks
-PostgreSQL and Redis. `/workerz` checks recent worker progress. The container MUST restart automatically with
+PostgreSQL and Redis. `/workerz` checks recent worker progress and alert email delivery. The container MUST restart automatically with
 `restart: always`: a worker loop failure ends the process, and Docker must restart the container.
 
 Create the first superadmin inside the running container. The command has no password argument and prompts interactively:
@@ -227,7 +237,8 @@ This must return HTTP 200. Keelwatch can probe the VPS's public address directly
 wildcard address could be reachable past an outside firewall. Rebind such services before adding monitors.
 
 Create an HTTP GET check for `https://keelwatch.imyourz.com/workerz` in an uptime service outside this VPS, expecting
-HTTP 200. `/workerz` returns 503 when the worker has stopped progressing.
+HTTP 200. `/workerz` returns 503 when the worker has stopped progressing, or when alert email has failed for 15 minutes
+while alerts are waiting. Send this outside check's notification through a different channel than the Keelwatch SMTP account.
 
 ## 8. Send a real test alert
 
@@ -271,7 +282,7 @@ sudo docker compose --project-directory /opt/apps/keelwatch -f /opt/apps/keelwat
 sudoedit /opt/apps/keelwatch/.env
 sudo -u postgres dropdb keelwatch
 sudo -u postgres createdb -O keelwatch keelwatch
-sudo cat "$BACKUP" | sudo -u postgres pg_restore --no-owner --role=keelwatch --dbname=keelwatch -
+sudo cat "$BACKUP" | sudo -u postgres pg_restore --exit-on-error --no-owner --role=keelwatch --dbname=keelwatch
 sudo docker compose --project-directory /opt/apps/keelwatch -f /opt/apps/keelwatch/compose.yaml up -d --no-build app
 curl -fsS http://127.0.0.1:18090/readyz
 curl -fsS http://127.0.0.1:18090/workerz

@@ -107,7 +107,6 @@ recovery messages include downtime. Control characters are removed from names, a
 SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_TLS`, and paired `SMTP_USERNAME`/`SMTP_PASSWORD` settings.
 Individual SMTP requests time out after 10 seconds. A whole send is bounded at 30 seconds.
 
-
 Connection, TLS, authentication, and timeout errors start a per-instance alert delivery failure period. After
 15 minutes of unresolved failure with mail waiting, `/workerz` returns 503 and the worker logs the change once.
 Recipient rejection and an idle queue do not start a failure period. A successful send or an empty queue clears
