@@ -7,8 +7,7 @@ import { Field } from "../components/Field";
 import { Icon } from "../components/Icon";
 import { LatencyChart } from "../components/LatencyChart";
 import { FormNotice, Notice } from "../components/Notice";
-import { outageReason } from "../components/OutagePanel";
-import { causeText, serviceStatus, statusIcon, StatusMark } from "../components/StatusMark";
+import { causeText, outageReason, serviceStatus, StatusMark, statusTone } from "../components/StatusMark";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { secondsSince } from "../lib/format";
 import { useText, type Text } from "../lib/i18n";
@@ -102,8 +101,8 @@ export function Monitor({
       focused.current = true;
     }
   }, [record]);
-  if (monitor.isPending) return <section className="page"><h1 tabIndex={-1}>{t.service.title}</h1><p className="loading-line">{t.service.loading}</p></section>;
-  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>{t.service.title}</h1><Notice>{formError(t, monitor.error) ?? t.service.failed}</Notice><button className="button" type="button" onClick={() => void monitor.refetch()}>{t.common.retry}</button></section>;
+  if (monitor.isPending) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.service.title}</h1></div><p className="loading-line">{t.service.loading}</p></section>;
+  if (!record) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.service.title}</h1></div><Notice>{formError(t, monitor.error) ?? t.service.failed}</Notice><button className="button" type="button" onClick={() => void monitor.refetch()}>{t.common.retry}</button></section>;
   const status = serviceStatus(record);
   const checkRows = [...new Map((checks.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((check) => [check.checked_at, check])).values()];
   const incidentRows = [...new Map((incidents.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((incident) => [incident.id, incident])).values()];
@@ -119,36 +118,36 @@ export function Monitor({
   }[status];
 
   return (
-    <section className="page detail-page">
-      {back}
-      {monitor.error && monitor.dataUpdatedAt > 0 && <DataTimestamp updatedAt={monitor.dataUpdatedAt} error={monitor.error} />}
-      <header className="page-heading">
-        <div><h1 tabIndex={-1}>{record.name}</h1><p>{record.url}</p></div>
-        <div className="action-row">
-          <button className="button button--small" type="button" disabled={updateState.isPending} onClick={() => { if (!updateState.isPending) updateState.mutate(record.paused ? "resume" : "pause"); }}>{record.paused ? t.service.resume : t.service.pause}</button>
-          <button className="button button--small" type="button" aria-label={t.service.edit} onClick={() => setEditing(true)}>{t.service.editShort}</button>
-        </div>
-      </header>
-      {machine.error && machine.data && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
-      {updateState.error && <Notice>{formError(t, updateState.error) ?? t.service.stateFailed}</Notice>}
-      <section className={`panel panel--${status}`} aria-label={t.list.status}>
-        <Icon name={statusIcon[status]} /><div><strong>{situation[0]}</strong><span>{situation[1]}</span></div>
-      </section>
-      <dl className="facts" aria-label={t.detail.uptime}>
+    <section className="page" data-tone={monitor.error && status === "up" ? "calm" : statusTone(status)}>
+      <div className="band band--facts">
+        {back}
+        {monitor.error && monitor.dataUpdatedAt > 0 && <DataTimestamp updatedAt={monitor.dataUpdatedAt} error={monitor.error} />}
+        <header className="page-heading">
+          <div><h1 tabIndex={-1}>{record.name}</h1><p>{record.url}</p></div>
+          <div className="action-row">
+            <button className="button button--light" type="button" disabled={updateState.isPending} onClick={() => { if (!updateState.isPending) updateState.mutate(record.paused ? "resume" : "pause"); }}>{record.paused ? t.service.resume : t.service.pause}</button>
+            <button className="button button--light" type="button" aria-label={t.service.edit} onClick={() => setEditing(true)}>{t.service.editShort}</button>
+          </div>
+        </header>
+        {machine.error && machine.data && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
+        {updateState.error && <Notice>{formError(t, updateState.error) ?? t.service.stateFailed}</Notice>}
+        <section className="situation" aria-label={t.list.status}><strong>{situation[0]}</strong><span>{situation[1]}</span></section>
+      </div>
+      <dl className="sheet facts" aria-label={t.detail.uptime}>
         <div><dt>{t.detail.uptime}, {t.detail.day}</dt><dd>{format.uptime(record.uptime.day)}</dd></div>
         <div><dt>{t.detail.week}</dt><dd>{format.uptime(record.uptime.week)}</dd></div>
         <div><dt>{t.detail.month}</dt><dd>{format.uptime(record.uptime.month)}</dd></div>
         <div><dt>{t.detail.lastCheck}</dt><dd>{record.last_checked_at ? format.moment(record.last_checked_at) : t.detail.never}</dd></div>
         {record.expected_status !== null && <div><dt>{t.detail.expected}</dt><dd>{record.expected_status}</dd></div>}
       </dl>
-      {!isNotFound(latency.error) && <section className="detail-section" aria-labelledby="latency-title">
+      {!isNotFound(latency.error) && <section className="sheet" aria-labelledby="latency-title">
         <h2 id="latency-title">{t.chart.title}</h2>
         {latency.isPending && <p className="loading-line">{t.common.loading}</p>}
         {latency.isError && !latency.data && <><Notice>{formError(t, latency.error) ?? t.chart.failed}</Notice><button className="button button--small" type="button" onClick={() => void latency.refetch()}>{t.common.retry}</button></>}
         {latency.error && latency.data && <DataTimestamp updatedAt={latency.dataUpdatedAt} error={latency.error} />}
         {latency.data && <LatencyChart latency={latency.data} />}
       </section>}
-      <section className="detail-section" aria-labelledby="incidents-title">
+      <section className="sheet" aria-labelledby="incidents-title">
         <h2 id="incidents-title">{t.incidents.title}</h2>
         {incidents.isError && !incidents.data && <><Notice>{formError(t, incidents.error) ?? t.incidents.failed}</Notice><button className="button button--small" type="button" onClick={() => void incidents.refetch()}>{t.common.retry}</button></>}
         {incidents.error && incidents.data && <DataTimestamp updatedAt={incidents.dataUpdatedAt} error={incidents.error} />}
@@ -159,7 +158,7 @@ export function Monitor({
         </article>)}
         {incidents.hasNextPage && <button className="button button--small" type="button" disabled={incidents.isFetching} onClick={() => { if (!incidents.isFetching) void incidents.fetchNextPage(); }}>{incidents.isFetching ? t.common.loading : t.common.loadMore}</button>}
       </section>
-      <section className="detail-section" aria-label={t.checks.title}>
+      <section className="sheet" aria-label={t.checks.title}>
         <button className="text-button" type="button" aria-expanded={showChecks} onClick={() => setShowChecks((value) => !value)}>{showChecks ? t.checks.hide : t.checks.show}</button>
         {showChecks && <>
           {checks.isPending && <p className="loading-line">{t.common.loading}</p>}

@@ -34,12 +34,12 @@ describe("languages", () => {
     let language = "en";
     overview([monitor()], (path) => path === "/api/settings" ? envelope({ language }) : Promise.reject(apiError(404, "not_found")));
     const view = render(<App />);
-    expect(await screen.findByRole("heading", { name: "Your only service is down" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "API is down" })).toBeTruthy();
     expect(document.documentElement.lang).toBe("en");
     view.unmount();
     language = "id";
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Satu-satunya layanan mati" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     expect(document.documentElement.lang).toBe("id");
     expect(localStorage.getItem("keelwatch.language")).toBe("id");
   });
@@ -160,25 +160,36 @@ describe("languages", () => {
 });
 
 describe("overview", () => {
+  const tone = () => document.querySelector("[data-tone]")?.getAttribute("data-tone");
+
   it("says what is down, why and for how long", async () => {
     const down = monitor({ name: "Shop API", down_since: minutesAgo(23), down_error_kind: "status", down_status_code: 503, history: hours("down") });
-    overview([down, up({ id: "web", name: "Web", history: hours("up") })]);
+    overview([down, up({ id: "web", name: "Web", history: hours("up") }), up({ id: "off", name: "Off", paused: true })]);
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "1 of 2 services is down" })).toBeTruthy();
-    const outages = screen.getByRole("region", { name: "Outages" });
-    expect(within(outages).getByText("Shop API has been down for 23 minutes")).toBeTruthy();
-    expect(outages.textContent).toContain("Answered with status 503. Since ");
+    expect(await screen.findByRole("heading", { name: "Shop API is down" })).toBeTruthy();
+    expect(tone()).toBe("down");
+    expect(screen.getByText(/^For 23 minutes\. Answered with status 503\. Since /)).toBeTruthy();
+    expect(screen.getByText("1 up, 1 paused.")).toBeTruthy();
+    const card = (name: string) => within(screen.getByRole("button", { name }).closest("li")!);
+    expect(card("Shop API").getByText("Answered with status 503")).toBeTruthy();
+    expect(card("Off").getByText("Not checked while paused")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: down during 1 hour, up during 23 hours" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: up during 24 hours" })).toBeTruthy();
-    expect(screen.getAllByText("example.com/health")).toHaveLength(2);
   });
 
-  it("names the three longest outages and counts the rest", async () => {
-    overview([5, 50, 20, 40, 30].map((age) => monitor({ id: `m${age}`, name: `S${age}`, down_since: minutesAgo(age) })));
+  it("does not look healthy when the data can no longer be refreshed", async () => {
+    let offline = false;
+    signedIn((command, args) => {
+      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
+      if (offline) throw { kind: "Offline" };
+      return String(args.path).startsWith("/api/machines?") ? page([machine()]) : page([up()]);
+    });
     render(<App />);
-    const outages = await screen.findByRole("region", { name: "Outages" });
-    expect(within(outages).getAllByRole("listitem").map((item) => item.textContent?.match(/S\d+/)?.[0])).toEqual(["S50", "S40", "S30"]);
-    expect(within(outages).getByText("2 more services down, listed below")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "All services are up" })).toBeTruthy();
+    expect(tone()).toBe("up");
+    offline = true;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(tone()).toBe("calm"));
   });
 
   it.each([
@@ -191,7 +202,7 @@ describe("overview", () => {
     overview(monitors as Monitor[]);
     render(<App />);
     expect(await screen.findByRole("heading", { name: title, level: 1 })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Outages" })).toBeNull();
+    expect(tone()).toBe(title === "All services are up" || title === "All active services are up" ? "up" : "calm");
   });
 
   it("works with a server that does not send the history yet", async () => {
@@ -264,6 +275,7 @@ describe("service page", () => {
     render(<App />);
     await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
     expect(await screen.findByText("Down for 1 hour 1 minute")).toBeTruthy();
+    expect(document.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("down");
     expect(screen.getByText(/No answer in time\. Since/)).toBeTruthy();
   });
 });

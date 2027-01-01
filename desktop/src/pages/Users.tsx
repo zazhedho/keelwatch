@@ -20,7 +20,7 @@ export function Users({ gate, profile }: { gate: SessionGate; profile: Profile }
   const [inviting, setInviting] = useState(false);
   const resend = useMutation({ mutationFn: (email: string) => gate.run(() => api.forgotPassword(email)) });
 
-  return <section aria-labelledby="users-title">
+  return <section className="sheet" aria-labelledby="users-title">
     <div className="section-heading">
       <h2 id="users-title">{canList && users.data ? t.users.count(users.data.length) : t.users.title}</h2>
       {canInvite && <button className="button button--small button--icon" type="button" onClick={() => setInviting(true)}><Icon name="plus" />{t.users.invite}</button>}

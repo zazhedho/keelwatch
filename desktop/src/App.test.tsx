@@ -87,9 +87,9 @@ describe("desktop screens", () => {
     expect(serviceRows()).toEqual(["No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
     outage = true;
     await user.click(screen.getByRole("button", { name: "Perbarui" }));
-    expect(await screen.findByText("1 dari 5 layanan mati")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     expect(serviceRows()[0]).toBe("API: Mati");
-    expect(screen.getByText("2 layanan tidak pasti")).toBeTruthy();
+    expect(screen.getByText("1 hidup, 2 tidak pasti, 1 menunggu hasil cek.")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "VPS Utama" }));
     await screen.findByRole("button", { name: "Stale" });
     expect(serviceRows()).toEqual(["API: Mati", "No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
@@ -194,14 +194,14 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${String(args.path)}`);
     });
     render(<App />);
-    const down = await screen.findByRole("row", { name: /Mati.*API/ });
-    expect(down).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     const rows = serviceRows();
     expect(rows).toEqual(["API: Mati", "Menunggu: Menunggu cek pertama", "Hidup: Hidup"]);
-    expect(screen.getByText("1 dari 3 layanan mati")).toBeTruthy();
-    expect(within(down).getAllByRole("cell")[0]!.textContent).toMatch(/^Mati\d+ (hari|jam|mnt)$/);
-    const alive = within(screen.getByRole("button", { name: "Hidup" }).closest<HTMLElement>("[role=row]")!).getAllByRole("cell").slice(3);
-    expect(alive.map((cell) => cell.textContent)).toEqual(["81 ms", "100%"]);
+    const card = (name: string) => within(screen.getByRole("button", { name }).closest("li")!);
+    expect(card("API").getByText(/^\d+ (hari|jam|mnt)$/)).toBeTruthy();
+    expect(card("Hidup").getByText("Menjawab dalam 81 ms")).toBeTruthy();
+    expect(card("Hidup").getByText("100% hidup 24 jam")).toBeTruthy();
+    expect(card("Menunggu").queryByText(/hidup 24 jam/)).toBeNull();
   });
 
   it("shows outages first, then sorts servers by name and keeps that order in server details", async () => {
@@ -223,9 +223,9 @@ describe("desktop screens", () => {
       throw new Error(`Unexpected path: ${path}`);
     });
     render(<App />);
-    await screen.findByRole("table");
-    const machineGroups = screen.getAllByRole("rowgroup").slice(1);
-    expect(machineGroups.map((node) => node.textContent?.includes("Down") ? "Down" : "Aman")).toEqual(["Down", "Aman"]);
+    await screen.findByRole("heading", { name: "2 dari 3 layanan mati" });
+    const machineGroups = screen.getAllByRole("region");
+    expect(machineGroups.map((node) => within(node).getByRole("heading", { level: 2 }).textContent)).toEqual(["Down", "Aman"]);
     const rows = serviceRows(within(machineGroups[0]!));
     expect(rows).toEqual(["Able down: Mati", "Zulu down: Mati"]);
     await user.click(within(machineGroups[0]!).getByRole("button", { name: "Down" }));
@@ -239,6 +239,13 @@ describe("desktop screens", () => {
     render(<App />);
     expect(await screen.findByText("Belum ada server")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Tambah server" })).toBeTruthy();
+  });
+
+  it("leaves out the service lines while the services of a removed server are still cached", async () => {
+    signedIn((_command, args) => String(args.path).startsWith("/api/machines?") ? page([]) : page([monitor(), monitor({ id: "other", paused: true })]));
+    render(<App />);
+    expect(await screen.findByText("Belum ada server")).toBeTruthy();
+    expect(document.querySelectorAll(".page-heading p:not(.updated-at)")).toHaveLength(0);
   });
 
   it("keeps the old overview on Offline and labels its last update", async () => {
@@ -381,14 +388,14 @@ describe("desktop screens", () => {
     missing = true;
     await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
     expect(await screen.findByText("Server tidak lagi tersedia.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Satu-satunya layanan mati" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "API sedang mati" })).toBeTruthy();
     missing = false;
     await user.click(screen.getByRole("button", { name: "VPS Utama" }));
     await user.click(await screen.findByRole("button", { name: "Hapus server" }));
     const dialog = await screen.findByRole("dialog", { name: "Hapus server" });
     await user.click(within(dialog).getByRole("button", { name: "Hapus server" }));
     expect(await screen.findByText("Server tidak lagi tersedia.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Satu-satunya layanan mati" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "API sedang mati" })).toBeTruthy();
   });
 
   it("returns to the server or overview when a service disappears", async () => {
@@ -882,14 +889,5 @@ describe("failed lists", () => {
     await waitFor(() => expect(screen.getAllByText("Permintaan gagal. Coba lagi.")).toHaveLength(3));
     expect(screen.queryByText("Belum ada hasil cek.")).toBeNull();
     expect(screen.queryByText("Belum ada gangguan.")).toBeNull();
-  });
-
-  it("names every column of the service list", async () => {
-    signedIn((command, args) => command === "api_request" && String(args.path).startsWith("/api/machines?") ? page([machine()]) : page([monitor()]));
-    render(<App />);
-    await screen.findByRole("button", { name: "API" });
-    for (const name of ["Status", "Layanan", "24 jam terakhir", "Waktu jawab", "Hidup 24 jam"]) {
-      expect(screen.getByRole("columnheader", { name })).toBeTruthy();
-    }
   });
 });

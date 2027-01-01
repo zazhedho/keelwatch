@@ -11,10 +11,11 @@ with a date if it was a different local day. An initial load failure offers a re
 the session. User lists and server lists load all pages; incidents and check results load more pages on request, and check
 results load only after they are opened.
 
-The overview title states the situation, and a panel names the three longest outages with their cause and duration. Each
-service shows the last 24 hours as one bar per hour. A service page adds the average response time per 15 minutes. With an
-older server that lacks these fields or routes, the bars, causes and chart are left out. Below 700 px the menu moves to the
-bottom.
+The header color shows the situation: red for an outage, green when everything that is checked is up, and blue when that
+is not certain or does not apply. The overview title names the service that is down, or counts them. Each service is one
+card with its last 24 hours as one bar per hour; a click anywhere on the card opens the service. A service page adds the
+average response time per 15 minutes. With an older server that lacks these fields or routes, the bars, causes and chart
+are left out.
 
 An active service last reported up shows as uncertain if its last check was more than five minutes old when PostgreSQL
 read it, its latest latency is missing, or the timestamps cannot establish freshness. The desktop compares the two

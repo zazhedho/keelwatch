@@ -64,10 +64,10 @@ export const monitor = (overrides: Partial<Monitor> = {}): Monitor => ({
   updated_at: "2026-12-31T03:00:00Z",
   ...overrides,
 });
-// "name: status" for each service, read from the table.
+// "name: status" for each service, read from the cards.
 export const serviceRows = (scope: Pick<typeof screen, "getAllByRole"> = screen) =>
-  scope.getAllByRole("row").filter((row) => row.classList.contains("service-row") && !row.classList.contains("service-head"))
-    .map((row) => `${within(row).getByRole("button").textContent}: ${row.querySelector(".status")?.textContent}`);
+  scope.getAllByRole("listitem").filter((item) => item.classList.contains("service-card"))
+    .map((card) => `${within(card).getByRole("button").textContent}: ${card.querySelector(".status b")?.textContent}`);
 export const logId = "00000000-0000-4000-8000-000000000000";
 export const page = <T,>(data: T[], current_page = 1, next_page = false, limit = 100) => {
   const total_data = next_page ? current_page * limit + 1 : Math.max(0, (current_page - 1) * limit + data.length);

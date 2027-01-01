@@ -6,12 +6,12 @@ import { DataTimestamp } from "../components/DataTimestamp";
 import { Field } from "../components/Field";
 import { Icon } from "../components/Icon";
 import { FormNotice, Notice } from "../components/Notice";
-import { ServiceRows, ServiceTable } from "../components/ServiceList";
+import { ServiceCards } from "../components/ServiceList";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { useText } from "../lib/i18n";
 import { getAll, getData, SessionGate } from "../lib/queries";
 import type { Machine as MachineRecord, Monitor } from "../lib/types";
-import { sortMonitors } from "../components/StatusMark";
+import { serviceStatus, sortMonitors } from "../components/StatusMark";
 
 export function Machine({
   id,
@@ -60,27 +60,31 @@ export function Machine({
       focused.current = true;
     }
   }, [record]);
-  if (machine.isPending) return <section className="page"><h1 tabIndex={-1}>{t.server.title}</h1><p className="loading-line">{t.server.loading}</p></section>;
-  if (!record) return <section className="page error-page"><h1 tabIndex={-1}>{t.server.title}</h1><Notice>{formError(t, machine.error) ?? t.server.failed}</Notice><button className="button" type="button" onClick={() => void machine.refetch()}>{t.common.retry}</button></section>;
+  if (machine.isPending) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.server.title}</h1></div><p className="loading-line">{t.server.loading}</p></section>;
+  if (!record) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.server.title}</h1></div><Notice>{formError(t, machine.error) ?? t.server.failed}</Notice><button className="button" type="button" onClick={() => void machine.refetch()}>{t.common.retry}</button></section>;
+  const statuses = services.filter((service) => !service.paused).map(serviceStatus);
+  const tone = statuses.includes("down") ? "down" : statuses.length > 0 && !monitors.error && statuses.every((status) => status === "up") ? "up" : "calm";
   const serviceCount = record.monitors.up + record.monitors.down + record.monitors.pending + record.monitors.paused;
 
   return (
-    <section className="page detail-page">
-      <button className="text-button text-button--icon back-button" type="button" aria-label={t.server.back} onClick={() => onBack()}><Icon name="back" />{t.overview.title}</button>
-      {machine.error && machine.dataUpdatedAt > 0 && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
-      <header className="page-heading detail-heading">
-        <div><h1 tabIndex={-1}>{record.name}</h1>{record.note && <p>{record.note}</p>}</div>
-        <div className="action-row">
-          <button className="text-button" type="button" onClick={() => { void machine.refetch(); void monitors.refetch(); }}>{t.common.refresh}</button>
-          <button className="button button--small" type="button" aria-label={t.server.edit} onClick={() => setEditing(true)}>{t.server.editShort}</button>
-        </div>
-      </header>
-      <section className="detail-section" aria-labelledby="machine-services-title">
-        <div className="section-heading"><h2 id="machine-services-title">{t.server.services}</h2><button className="text-button text-button--icon" type="button" aria-label={t.service.add} onClick={() => onAddMonitor(id)}><Icon name="plus" />{t.service.short}</button></div>
+    <section className="page" data-tone={tone}>
+      <div className="band band--deep">
+        <button className="text-button text-button--icon back-button" type="button" aria-label={t.server.back} onClick={() => onBack()}><Icon name="back" />{t.overview.title}</button>
+        {machine.error && machine.dataUpdatedAt > 0 && <DataTimestamp updatedAt={machine.dataUpdatedAt} error={machine.error} />}
+        <header className="page-heading">
+          <div><h1 tabIndex={-1}>{record.name}</h1>{record.note && <p>{record.note}</p>}</div>
+          <div className="action-row">
+            <button className="text-button" type="button" onClick={() => { void machine.refetch(); void monitors.refetch(); }}>{t.common.refresh}</button>
+            <button className="button button--light" type="button" aria-label={t.server.edit} onClick={() => setEditing(true)}>{t.server.editShort}</button>
+          </div>
+        </header>
+      </div>
+      <section className="service-group" aria-labelledby="machine-services-title">
+        <div className="group-heading"><h2 id="machine-services-title">{t.server.services}</h2><button className="button button--soft button--icon" type="button" aria-label={t.service.add} onClick={() => onAddMonitor(id)}><Icon name="plus" />{t.service.short}</button></div>
         {monitors.isError && !monitors.data && <><Notice>{formError(t, monitors.error) ?? t.service.listFailed}</Notice><button className="button button--small" type="button" onClick={() => void monitors.refetch()}>{t.common.retry}</button></>}
         {monitors.error && monitors.data && <DataTimestamp updatedAt={monitors.dataUpdatedAt} error={monitors.error} />}
-        {services.length > 0 && <ServiceTable><div role="rowgroup"><ServiceRows monitors={services} onOpen={onOpenMonitor} /></div></ServiceTable>}
-        {monitors.data?.length === 0 && <p className="empty-inline">{t.server.empty}</p>}
+        {services.length > 0 && <ServiceCards monitors={services} onOpen={onOpenMonitor} />}
+        {monitors.data?.length === 0 && <p className="sheet empty-sheet">{t.server.empty}</p>}
       </section>
       <button className="text-button text-button--danger" type="button" onClick={() => setConfirmDelete(true)}>{t.server.remove}</button>
       {editing && <MachineFormDialog gate={gate} initial={record} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void queryClient.invalidateQueries({ queryKey: ["machine", id] }); void queryClient.invalidateQueries({ queryKey: ["machines"] }); }} />}

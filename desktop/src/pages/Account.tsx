@@ -42,22 +42,24 @@ export function Account({ gate, profile }: { gate: SessionGate; profile: Profile
   const endError = endSession.error ?? endOthers.error;
 
   return <>
-    <div className="setting-row">
-      <div><h2>{profile.name}</h2><p>{profile.email}</p></div>
-      <button className="button button--small" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? t.settings.signingOut : t.settings.signOut}</button>
+    <div className="sheet">
+      <div className="setting-row">
+        <div><h2>{profile.name}</h2><p>{profile.email}</p></div>
+        <button className="button button--small" type="button" disabled={signOut.isPending} onClick={() => signOut.mutate()}>{signOut.isPending ? t.settings.signingOut : t.settings.signOut}</button>
+      </div>
+      {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
+      <div className="setting-row">
+        <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
+        <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => { if (language !== current) saveLanguage.mutate(language); }} />
+      </div>
+      {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
+      <div className="setting-row">
+        <div><h2>{t.settings.password}</h2><p>{t.settings.passwordHint}</p></div>
+        <button className="button button--small" type="button" aria-label={t.settings.changePassword} onClick={() => { setPasswordChanged(false); setChangingPassword(true); }}>{t.settings.change}</button>
+      </div>
+      {passwordChanged && <Notice tone="info">{t.settings.passwordChanged}</Notice>}
     </div>
-    {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
-    <div className="setting-row">
-      <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
-      <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => { if (language !== current) saveLanguage.mutate(language); }} />
-    </div>
-    {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
-    <div className="setting-row">
-      <div><h2>{t.settings.password}</h2><p>{t.settings.passwordHint}</p></div>
-      <button className="button button--small" type="button" aria-label={t.settings.changePassword} onClick={() => { setPasswordChanged(false); setChangingPassword(true); }}>{t.settings.change}</button>
-    </div>
-    {passwordChanged && <Notice tone="info">{t.settings.passwordChanged}</Notice>}
-    <section className="detail-section" aria-labelledby="sessions-title">
+    <section className="sheet" aria-labelledby="sessions-title">
       <div className="section-heading"><h2 id="sessions-title">{t.settings.devices}</h2>{sessions.data?.some((session) => !session.current) && <button className="text-button" type="button" disabled={ending} onClick={() => endOthers.mutate()}>{t.settings.endOthers}</button>}</div>
       {sessions.isPending && <p className="loading-line">{t.settings.devicesLoading}</p>}
       {sessions.isError && !sessions.data && <><Notice>{formError(t, sessions.error) ?? t.settings.devicesFailed}</Notice><button className="button" type="button" onClick={() => void sessions.refetch()}>{t.common.retry}</button></>}

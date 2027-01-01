@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import { useText } from "../lib/i18n";
-import { Icon } from "./Icon";
 
 export type Page =
   | { name: "overview" }
@@ -13,15 +12,17 @@ export function AppShell({ page, onNavigate, children }: { page: Page; onNavigat
   const { t } = useText();
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">Keelwatch</div>
-        <nav aria-label={t.nav.label}>
-          {(["overview", "settings"] as const).map((name) => {
-            const active = (name === "settings") === (page.name === "settings");
-            return <button key={name} type="button" className={active ? "active" : undefined} aria-current={page.name === name ? "page" : undefined} onClick={() => onNavigate({ name })}><Icon name={name} />{t.nav[name]}</button>;
-          })}
-        </nav>
-      </aside>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">Keelwatch</div>
+          <nav aria-label={t.nav.label}>
+            {(["overview", "settings"] as const).map((name) => {
+              const active = (name === "settings") === (page.name === "settings");
+              return <button key={name} type="button" className={active ? "active" : undefined} aria-current={page.name === name ? "page" : undefined} onClick={() => onNavigate({ name })}>{t.nav[name]}</button>;
+            })}
+          </nav>
+        </div>
+      </header>
       <main className="main-content">{children}</main>
     </div>
   );

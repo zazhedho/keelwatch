@@ -13,11 +13,13 @@ export function Settings({ gate, profile }: { gate: SessionGate; profile: Profil
   const canSeeUsers = can(profile, "users:list") || can(profile, "users:create");
   const current = canSeeUsers ? tab : "account";
   return (
-    <section className="page settings-page">
-      <header className="page-heading"><h1 tabIndex={-1}>{t.settings.title}</h1></header>
-      {canSeeUsers && <nav className="tabs" aria-label={t.settings.title}>
-        {(["account", "users"] as const).map((name) => <button key={name} type="button" aria-current={current === name ? "page" : undefined} onClick={() => setTab(name)}>{t.settings[name]}</button>)}
-      </nav>}
+    <section className="page page--narrow">
+      <div className="band">
+        <header className="page-heading"><h1 tabIndex={-1}>{t.settings.title}</h1></header>
+        {canSeeUsers && <nav className="tabs" aria-label={t.settings.title}>
+          {(["account", "users"] as const).map((name) => <button key={name} type="button" aria-current={current === name ? "page" : undefined} onClick={() => setTab(name)}>{t.settings[name]}</button>)}
+        </nav>}
+      </div>
       {current === "users" ? <Users gate={gate} profile={profile} /> : <Account gate={gate} profile={profile} />}
     </section>
   );
