@@ -69,6 +69,10 @@ Authentication API routes use the `/api` prefix. Machine routes require a signed
 | `PUT /api/roles/{id}/permissions` | `roles:update`; replaces all permissions. |
 | `GET /api/permissions` | `roles:view`. |
 
+Invitation and password reset emails use the active recipient's [account language](settings.md), with English as the
+default. The server looks up the language in the queued email job. If the lookup fails or times out, the email uses
+English. Requests for unknown or deleted accounts still return the same success response without sending an email.
+
 The password reset page is served at the root and is public:
 
 | Method and route | Access |
@@ -77,7 +81,7 @@ The password reset page is served at the root and is public:
 | `GET`, `HEAD /reset-password/page.css` | Public; page stylesheet. |
 | `GET`, `HEAD /reset-password/page.js` | Public; page script. |
 
-The reset page removes the token from the address bar before adding its stylesheet and sends it only to the same-origin
+The reset page opens in English and offers an English/Indonesia switch. It removes the token from the address bar before adding its stylesheet and sends it only to the same-origin
 reset API. Authkit checks for 8–64 characters, a 72-byte UTF-8 maximum, an ASCII lowercase letter, an uppercase letter,
 a digit, and a symbol. It rejects case-folded matches for the name or name parts with at least 3 characters, email local
 parts before `@` with at least 3 characters, three ascending or descending ASCII letters or digits, and three identical

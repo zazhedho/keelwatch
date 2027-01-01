@@ -1,37 +1,50 @@
-export function formatUptime(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "belum ada data";
-  const percent = Math.min(100, Math.max(0, Math.floor(value * 100 + Number.EPSILON * 100) / 100));
-  return `${new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 }).format(percent)}%`;
+import type { Text } from "./i18n/en";
+
+export function createFormat(t: Text) {
+  const percent = new Intl.NumberFormat(t.locale, { maximumFractionDigits: 2 });
+  const time = new Intl.DateTimeFormat(t.locale, { hour: "2-digit", minute: "2-digit" });
+  const full = new Intl.DateTimeFormat(t.locale, { dateStyle: "medium", timeStyle: "short" });
+  const isToday = (value: number, now: number) => new Date(value).toDateString() === new Date(now).toDateString();
+
+  const dateTime = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? "–" : full.format(date);
+  };
+  return {
+    dateTime,
+    isToday,
+    clock: (value: number) => time.format(value),
+    moment: (value: string, now = Date.now()) => isToday(Date.parse(value), now) ? time.format(Date.parse(value)) : dateTime(value),
+    latency: (value: number | null) => value === null ? "–" : `${value} ms`,
+    uptime: (value: number | null) => {
+      if (value === null || !Number.isFinite(value)) return t.noData;
+      return `${percent.format(Math.min(100, Math.max(0, Math.floor(value * 100 + Number.EPSILON * 100) / 100)))}%`;
+    },
+    duration: (seconds: number) => {
+      const minutes = Math.floor(Math.max(0, seconds) / 60);
+      const hours = Math.floor(minutes / 60);
+      const days = Math.floor(hours / 24);
+      if (minutes === 0) return t.duration.less;
+      if (days) return [t.duration.days(days), hours % 24 && t.duration.hours(hours % 24)].filter(Boolean).join(" ");
+      if (hours) return [t.duration.hours(hours), minutes % 60 && t.duration.minutes(minutes % 60)].filter(Boolean).join(" ");
+      return t.duration.minutes(minutes);
+    },
+    shortDuration: (seconds: number) => {
+      const minutes = Math.floor(Math.max(0, seconds) / 60);
+      const hours = Math.floor(minutes / 60);
+      if (minutes === 0) return t.duration.shortLess;
+      if (hours >= 24) return `${Math.floor(hours / 24)} ${t.duration.short.days}`;
+      return hours ? `${hours} ${t.duration.short.hours}` : `${minutes} ${t.duration.short.minutes}`;
+    },
+    elapsed: (updatedAt: number, now = Date.now()) => {
+      const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
+      if (seconds < 60) return t.duration.seconds(seconds);
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return t.duration.minutes(minutes);
+      const hours = Math.floor(minutes / 60);
+      return hours < 24 ? t.duration.hours(hours) : t.duration.days(Math.floor(hours / 24));
+    },
+  };
 }
 
-export function formatDuration(seconds: number): string {
-  const minutes = Math.floor(Math.max(0, seconds) / 60);
-  if (minutes === 0) return "kurang dari 1 menit";
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  if (days) return `${days} hari${hours % 24 ? ` ${hours % 24} jam` : ""}`;
-  if (hours) return `${hours} jam${minutes % 60 ? ` ${minutes % 60} menit` : ""}`;
-  return `${minutes} menit`;
-}
-
-export function formatClock(value: number): string {
-  return new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" }).format(value);
-}
-
-export function formatElapsed(updatedAt: number, now = Date.now()): string {
-  const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
-  if (seconds < 60) return `${seconds} detik`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} menit`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} jam`;
-  const days = Math.floor(hours / 24);
-  return `${days} hari`;
-}
-
-export function formatDateTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf())
-    ? "–"
-    : new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" }).format(date);
-}
+export const secondsSince = (value: string) => (Date.now() - Date.parse(value)) / 1000;

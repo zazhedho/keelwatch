@@ -1,6 +1,6 @@
 use domain::monitor::{
-    Check, Incident, Monitor, MonitorInput, MonitorQuery, MonitorUpdateInput, Outcome, State,
-    Uptime,
+    Check, HISTORY_HOURS, Incident, Latency, LatencyPoint, Monitor, MonitorInput, MonitorQuery,
+    MonitorUpdateInput, Outcome, State, Uptime,
 };
 use domain::shared::{FieldError, PageRequest};
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,9 @@ pub(super) struct MonitorResponse {
     state: &'static str,
     #[serde(with = "time::serde::rfc3339::option")]
     down_since: Option<OffsetDateTime>,
+    down_error_kind: Option<&'static str>,
+    down_status_code: Option<u16>,
+    history: [&'static str; HISTORY_HOURS],
     #[serde(with = "time::serde::rfc3339::option")]
     last_checked_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -162,6 +165,11 @@ impl From<Monitor> for MonitorResponse {
             paused: monitor.paused,
             state: monitor.state.as_str(),
             down_since: monitor.down_since,
+            down_error_kind: monitor
+                .down_error_kind
+                .map(domain::monitor::ErrorKind::as_str),
+            down_status_code: monitor.down_status_code,
+            history: monitor.history.map(domain::monitor::HistoryHour::as_str),
             last_checked_at: monitor.last_checked_at,
             observed_at: monitor.observed_at,
             last_latency_ms: monitor.last_latency_ms,
@@ -201,6 +209,44 @@ impl MonitorDetailResponse {
         Self {
             monitor: monitor.into(),
             uptime: uptime.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct LatencyResponse {
+    #[serde(with = "time::serde::rfc3339")]
+    observed_at: OffsetDateTime,
+    points: Vec<LatencyPointResponse>,
+}
+
+impl From<Latency> for LatencyResponse {
+    fn from(latency: Latency) -> Self {
+        Self {
+            observed_at: latency.observed_at,
+            points: latency
+                .points
+                .into_iter()
+                .map(LatencyPointResponse::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct LatencyPointResponse {
+    #[serde(with = "time::serde::rfc3339")]
+    started_at: OffsetDateTime,
+    latency_ms: Option<i32>,
+    down: bool,
+}
+
+impl From<LatencyPoint> for LatencyPointResponse {
+    fn from(point: LatencyPoint) -> Self {
+        Self {
+            started_at: point.started_at,
+            latency_ms: point.latency_ms,
+            down: point.down,
         }
     }
 }

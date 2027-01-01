@@ -324,7 +324,7 @@ async fn mail_loop(
                 .iter()
                 .map(|alert| alert.id)
                 .collect::<Vec<_>>();
-            let (subject, body) = crate::alerts::alert_email(&batch.alerts);
+            let (subject, body) = crate::alerts::alert_email(batch.language, &batch.alerts);
             let result = mail.send(&batch.email, &subject, body).await;
             heartbeat.mail_result(&result);
             if result.is_err() {
@@ -1069,6 +1069,7 @@ mod tests {
             ended_at: None,
         };
         let alerts = FakeAlerts::one_batch(AlertBatch {
+            language: domain::shared::Language::En,
             email: "person@example.test".to_owned(),
             alerts: vec![alert],
         });
@@ -1136,6 +1137,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn sustained_transport_failure_marks_worker_unhealthy_until_queue_empties() {
         let alerts = FakeAlerts::one_batch(AlertBatch {
+            language: domain::shared::Language::En,
             email: "first@example.test".to_owned(),
             alerts: vec![test_alert(19)],
         });
@@ -1168,6 +1170,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn failed_mail_continues_to_the_next_owner() {
         let make_batch = |id, email: &str| AlertBatch {
+            language: domain::shared::Language::En,
             email: email.to_owned(),
             alerts: vec![Alert {
                 id: Uuid::from_u128(id),
@@ -1204,10 +1207,12 @@ mod tests {
     async fn expiration_runs_before_each_alert_claim() {
         let alerts = FakeAlerts::batches(vec![
             AlertBatch {
+                language: domain::shared::Language::En,
                 email: "first@example.test".to_owned(),
                 alerts: vec![test_alert(40)],
             },
             AlertBatch {
+                language: domain::shared::Language::En,
                 email: "second@example.test".to_owned(),
                 alerts: vec![test_alert(50)],
             },

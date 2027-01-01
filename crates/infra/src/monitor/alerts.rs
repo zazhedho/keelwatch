@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use domain::monitor::{Alert, AlertBatch, AlertKind, AlertRepository, ErrorKind, MonitorError};
+use domain::shared::Language;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -52,9 +53,10 @@ impl AlertRepository for PgAlertRepository {
         let rows = sqlx::query!(
             "SELECT alert.id, alert.incident_id, alert.kind, machine.name AS machine,
                     monitor.name AS monitor, incident.error_kind, incident.status_code,
-                    incident.started_at, incident.ended_at, owner.email
+                    incident.started_at, incident.ended_at, owner.email, settings.language AS \"language?\"
              FROM alerts AS alert
              JOIN users AS owner ON owner.id = alert.owner_id
+             LEFT JOIN user_settings AS settings ON settings.user_id = owner.id
              JOIN incidents AS incident ON incident.id = alert.incident_id
              JOIN monitors AS monitor ON monitor.id = incident.monitor_id
              JOIN machines AS machine ON machine.id = monitor.machine_id
@@ -76,6 +78,11 @@ impl AlertRepository for PgAlertRepository {
             return Ok(None);
         };
         let email = first.email.clone();
+        let language = first
+            .language
+            .as_deref()
+            .and_then(Language::parse)
+            .unwrap_or_default();
         let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         sqlx::query!(
             "UPDATE alerts
@@ -112,7 +119,11 @@ impl AlertRepository for PgAlertRepository {
                 })
             })
             .collect::<Result<Vec<_>, MonitorError>>()?;
-        Ok(Some(AlertBatch { email, alerts }))
+        Ok(Some(AlertBatch {
+            email,
+            language,
+            alerts,
+        }))
     }
 
     async fn has_waiting(&self) -> Result<bool, MonitorError> {
@@ -298,6 +309,7 @@ mod tests {
             .await
             .unwrap();
         assert!(batch.email == email, "batch owner email mismatch");
+        assert_eq!(batch.language, domain::shared::Language::En);
         assert_eq!(
             batch
                 .alerts

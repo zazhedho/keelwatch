@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use domain::monitor::{
-    Check, CheckResult, ErrorKind, Incident, Monitor, MonitorError, MonitorQuery,
-    MonitorRepository, Outcome, State, Uptime, ValidMonitor, ValidMonitorUpdate,
+    Check, CheckResult, ErrorKind, HISTORY_HOURS, HistoryHour, Incident, Latency, LatencyPoint,
+    Monitor, MonitorError, MonitorQuery, MonitorRepository, Outcome, State, Uptime, ValidMonitor,
+    ValidMonitorUpdate,
 };
 use domain::shared::{Page, PageRequest};
 use sqlx::{PgConnection, PgPool};
@@ -26,16 +27,19 @@ impl PgMonitorRepository {
     ) -> Result<(Monitor, Uptime), MonitorError> {
         sqlx::query_as!(
             MonitorRow,
-            r#"SELECT monitor.id, monitor.machine_id, monitor.name, monitor.url,
-                      monitor.expected_status, monitor.paused, monitor.state,
-                      incident.started_at AS "down_since?", monitor.last_checked_at,
-                      monitor.last_latency_ms, uptime.uptime_24h, uptime.uptime_week,
-                      uptime.uptime_month, monitor.created_at, monitor.updated_at, now() AS "observed_at!"
+            r#"SELECT monitor.id AS "id?", monitor.machine_id AS "machine_id?",
+                      monitor.name AS "name?", monitor.url AS "url?", monitor.expected_status,
+                      monitor.paused AS "paused?", monitor.state AS "state?",
+                      incident.started_at AS "down_since?",
+                      incident.error_kind AS "down_error_kind?",
+                      incident.status_code AS "down_status_code?",
+                      monitor.last_checked_at, monitor.last_latency_ms,
+                      uptime.uptime_24h, uptime.history_down, uptime.history_up, uptime.history_unknown,
+                      uptime.uptime_week, uptime.uptime_month,
+                      monitor.created_at AS "created_at?", monitor.updated_at AS "updated_at?",
+                      now() AS "observed_at!", 1::bigint AS "total!"
                FROM monitors AS monitor
-               LEFT JOIN LATERAL (
-                   SELECT started_at FROM incidents
-                   WHERE monitor_id = monitor.id AND ended_at IS NULL
-               ) AS incident ON true
+               LEFT JOIN incidents AS incident ON incident.monitor_id = monitor.id AND incident.ended_at IS NULL
                JOIN LATERAL (
                    SELECT
                        (100.0 * count(*) FILTER (
@@ -50,11 +54,20 @@ impl PgMonitorRepository {
                        ), 0))::double precision AS uptime_week,
                        (100.0 * count(*) FILTER (WHERE outcome = 'up') /
                            NULLIF(count(*) FILTER (WHERE outcome IN ('up', 'down')), 0)
-                       )::double precision AS uptime_month
-                   FROM checks
-                   WHERE monitor_id = monitor.id
-                     AND checked_at >= now() - interval '30 days'
-                     AND checked_at <= now()
+                       )::double precision AS uptime_month,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'down') AS history_down,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'up') AS history_up,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'unknown') AS history_unknown
+                   FROM (
+                       SELECT checked_at, outcome,
+                              CASE WHEN checked_at >= now() - interval '24 hours'
+                                   THEN 1 << greatest(0, ceil(date_part('epoch', now() - checked_at) / 3600)::int - 1)
+                              END AS hour_bit
+                       FROM checks
+                       WHERE monitor_id = monitor.id
+                         AND checked_at >= now() - interval '30 days'
+                         AND checked_at <= now()
+                   ) AS recent
                ) AS uptime ON true
                WHERE monitor.owner_id = $1 AND monitor.id = $2"#,
             owner,
@@ -68,47 +81,81 @@ impl PgMonitorRepository {
 }
 
 struct MonitorRow {
-    id: Uuid,
-    machine_id: Uuid,
-    name: String,
-    url: String,
+    id: Option<Uuid>,
+    machine_id: Option<Uuid>,
+    name: Option<String>,
+    url: Option<String>,
     expected_status: Option<i16>,
-    paused: bool,
-    state: String,
+    paused: Option<bool>,
+    state: Option<String>,
     down_since: Option<OffsetDateTime>,
+    down_error_kind: Option<String>,
+    down_status_code: Option<i16>,
+    history_down: Option<i32>,
+    history_up: Option<i32>,
+    history_unknown: Option<i32>,
+    total: i64,
     last_checked_at: Option<OffsetDateTime>,
     observed_at: OffsetDateTime,
     last_latency_ms: Option<i32>,
     uptime_24h: Option<f64>,
     uptime_week: Option<f64>,
     uptime_month: Option<f64>,
-    created_at: OffsetDateTime,
-    updated_at: OffsetDateTime,
+    created_at: Option<OffsetDateTime>,
+    updated_at: Option<OffsetDateTime>,
 }
 
 impl MonitorRow {
     fn into_parts(self) -> Result<(Monitor, Uptime), MonitorError> {
-        let state = State::parse(&self.state).ok_or_else(invalid_monitor_data)?;
+        let state = self
+            .state
+            .as_deref()
+            .and_then(State::parse)
+            .ok_or_else(invalid_monitor_data)?;
         let expected_status = self
             .expected_status
             .map(u16::try_from)
             .transpose()
             .map_err(|_| invalid_monitor_data())?;
+        let history = std::array::from_fn(|index| {
+            // PostgreSQL sets bit zero for the newest hour.
+            let bit = 1 << (HISTORY_HOURS - 1 - index);
+            if self.history_down.unwrap_or_default() & bit != 0 {
+                HistoryHour::Down
+            } else if self.history_up.unwrap_or_default() & bit != 0 {
+                HistoryHour::Up
+            } else if self.history_unknown.unwrap_or_default() & bit != 0 {
+                HistoryHour::Unknown
+            } else {
+                HistoryHour::None
+            }
+        });
         let monitor = Monitor {
-            id: self.id,
-            machine_id: self.machine_id,
-            name: self.name,
-            url: self.url,
+            id: self.id.ok_or_else(invalid_monitor_data)?,
+            machine_id: self.machine_id.ok_or_else(invalid_monitor_data)?,
+            name: self.name.ok_or_else(invalid_monitor_data)?,
+            url: self.url.ok_or_else(invalid_monitor_data)?,
             expected_status,
-            paused: self.paused,
+            paused: self.paused.ok_or_else(invalid_monitor_data)?,
             state,
             down_since: self.down_since,
+            down_error_kind: self
+                .down_error_kind
+                .as_deref()
+                .map(|kind| parse_error_kind(Some(kind)))
+                .transpose()?,
+            down_status_code: self
+                .down_status_code
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| invalid_monitor_data())?,
+            history,
             last_checked_at: self.last_checked_at,
             observed_at: self.observed_at,
             last_latency_ms: self.last_latency_ms,
             uptime_24h: self.uptime_24h,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
+            created_at: self.created_at.ok_or_else(invalid_monitor_data)?,
+            updated_at: self.updated_at.ok_or_else(invalid_monitor_data)?,
         };
         Ok((
             monitor,
@@ -191,9 +238,9 @@ impl MonitorRepository for PgMonitorRepository {
     async fn list(&self, owner: Uuid, query: MonitorQuery) -> Result<Page<Monitor>, MonitorError> {
         let machine_id = query.machine_id;
         let state = query.state.map(State::as_str);
-        let items = sqlx::query_as!(
+        let rows = sqlx::query_as!(
             MonitorRow,
-            r#"WITH page AS MATERIALIZED (
+            r#"WITH filtered AS MATERIALIZED (
                    SELECT monitor.*,
                           CASE
                               WHEN monitor.paused THEN 3
@@ -205,32 +252,42 @@ impl MonitorRepository for PgMonitorRepository {
                    WHERE monitor.owner_id = $1
                      AND ($2::uuid IS NULL OR monitor.machine_id = $2)
                      AND ($3::text IS NULL OR monitor.state = $3)
-                   ORDER BY state_order, monitor.name, monitor.id
+               ), page AS MATERIALIZED (
+                   SELECT * FROM filtered
+                   ORDER BY state_order, name, id
                    LIMIT $4 OFFSET $5
                )
-               SELECT monitor.id, monitor.machine_id, monitor.name, monitor.url,
-                      monitor.expected_status, monitor.paused, monitor.state,
-                      incident.started_at AS "down_since?", monitor.last_checked_at,
-                      monitor.last_latency_ms, uptime.uptime_24h,
+               SELECT monitor.id AS "id?", monitor.machine_id AS "machine_id?",
+                      monitor.name AS "name?", monitor.url AS "url?", monitor.expected_status,
+                      monitor.paused AS "paused?", monitor.state AS "state?",
+                      incident.started_at AS "down_since?",
+                      incident.error_kind AS "down_error_kind?",
+                      incident.status_code AS "down_status_code?",
+                      monitor.last_checked_at, monitor.last_latency_ms,
+                      uptime.uptime_24h, uptime.history_down, uptime.history_up, uptime.history_unknown,
                       NULL::double precision AS uptime_week,
                       NULL::double precision AS uptime_month,
-                      monitor.created_at, monitor.updated_at, now() AS "observed_at!"
-               FROM page AS monitor
-               LEFT JOIN LATERAL (
-                   SELECT started_at FROM incidents
-                   WHERE monitor_id = monitor.id AND ended_at IS NULL
-               ) AS incident ON true
+                      monitor.created_at AS "created_at?", monitor.updated_at AS "updated_at?",
+                      now() AS "observed_at!", totals.total AS "total!"
+               FROM (SELECT count(*) AS total FROM filtered) AS totals
+               LEFT JOIN page AS monitor ON true
+               LEFT JOIN incidents AS incident ON incident.monitor_id = monitor.id AND incident.ended_at IS NULL
                JOIN LATERAL (
                    SELECT
-                       (100.0 * count(*) FILTER (
-                           WHERE outcome = 'up' AND checked_at >= now() - interval '24 hours'
-                       ) / NULLIF(count(*) FILTER (
-                           WHERE outcome IN ('up', 'down') AND checked_at >= now() - interval '24 hours'
-                        ), 0))::double precision AS uptime_24h
-                   FROM checks
-                   WHERE monitor_id = monitor.id
-                     AND checked_at >= now() - interval '24 hours'
-                     AND checked_at <= now()
+                       (100.0 * count(*) FILTER (WHERE outcome = 'up') /
+                           NULLIF(count(*) FILTER (WHERE outcome IN ('up', 'down')), 0)
+                       )::double precision AS uptime_24h,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'down') AS history_down,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'up') AS history_up,
+                       bit_or(hour_bit) FILTER (WHERE outcome = 'unknown') AS history_unknown
+                   FROM (
+                       SELECT outcome,
+                              1 << greatest(0, ceil(date_part('epoch', now() - checked_at) / 3600)::int - 1) AS hour_bit
+                       FROM checks
+                       WHERE monitor_id = monitor.id
+                         AND checked_at >= now() - interval '24 hours'
+                         AND checked_at <= now()
+                   ) AS recent
                ) AS uptime ON true
                ORDER BY monitor.state_order, monitor.name, monitor.id"#,
             owner,
@@ -241,22 +298,13 @@ impl MonitorRepository for PgMonitorRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(monitor_error)?
-        .into_iter()
-        .map(|row| row.into_parts().map(|(monitor, _)| monitor))
-        .collect::<Result<Vec<_>, _>>()?;
-        let total = sqlx::query_scalar!(
-            r#"SELECT count(*) AS "count!" FROM monitors
-               WHERE owner_id = $1
-                 AND ($2::uuid IS NULL OR machine_id = $2)
-                 AND ($3::text IS NULL OR state = $3)"#,
-            owner,
-            machine_id,
-            state,
-        )
-        .fetch_one(&self.pool)
-        .await
         .map_err(monitor_error)?;
+        let total = rows.first().map_or(0, |row| row.total);
+        let items = rows
+            .into_iter()
+            .filter(|row| row.id.is_some())
+            .map(|row| row.into_parts().map(|(monitor, _)| monitor))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Page {
             items,
             total,
@@ -491,6 +539,49 @@ impl MonitorRepository for PgMonitorRepository {
         })
     }
 
+    async fn latency(&self, owner: Uuid, id: Uuid) -> Result<Latency, MonitorError> {
+        let rows = sqlx::query!(
+            r#"SELECT now() AS "observed_at!", bucket.started_at AS "started_at!",
+                      summary.latency_ms AS "latency_ms?", coalesce(summary.down, false) AS "down!"
+               FROM monitors AS monitor
+               CROSS JOIN generate_series(
+                   now() - interval '24 hours', now() - interval '15 minutes', interval '15 minutes'
+               ) AS bucket(started_at)
+               LEFT JOIN LATERAL (
+                   SELECT date_bin(interval '15 minutes',
+                                   least(checked_at, now() - interval '1 microsecond'),
+                                   now()) AS started_at,
+                          round(avg(latency_ms) FILTER (WHERE outcome = 'up'))::integer AS latency_ms,
+                          bool_or(outcome = 'down') AS down
+                   FROM checks
+                   WHERE monitor_id = monitor.id
+                     AND checked_at >= now() - interval '24 hours'
+                     AND checked_at <= now()
+                   GROUP BY 1
+               ) AS summary ON summary.started_at = bucket.started_at
+               WHERE monitor.owner_id = $1 AND monitor.id = $2
+               ORDER BY bucket.started_at"#,
+            owner,
+            id,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(monitor_error)?;
+        let observed_at = rows.first().ok_or(MonitorError::NotFound)?.observed_at;
+        let points = rows
+            .into_iter()
+            .map(|row| LatencyPoint {
+                started_at: row.started_at,
+                latency_ms: row.latency_ms,
+                down: row.down,
+            })
+            .collect();
+        Ok(Latency {
+            observed_at,
+            points,
+        })
+    }
+
     async fn incidents(
         &self,
         owner: Uuid,
@@ -597,8 +688,8 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     use domain::monitor::{
-        ErrorKind, Incident, MonitorError, MonitorInput, MonitorRepository, MonitorUpdateInput,
-        Outcome, State,
+        ErrorKind, HistoryHour, Incident, MonitorError, MonitorInput, MonitorRepository,
+        MonitorUpdateInput, Outcome, State,
     };
     use domain::shared::PageRequest;
     use sqlx::PgPool;
@@ -705,6 +796,162 @@ pub(super) mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn history_uses_hour_boundaries_and_the_open_incident(pool: PgPool) {
+        migrate_for_test(&pool).await;
+        let owner = insert_user(&pool).await;
+        let other = insert_user(&pool).await;
+        let machine = insert_machine(&pool, owner).await;
+        let repo = PgMonitorRepository::new(pool.clone());
+        let monitor = insert_monitor(
+            &repo,
+            owner,
+            machine,
+            "monitor",
+            "https://example.test/",
+            None,
+        )
+        .await;
+
+        let mut transaction = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO checks (monitor_id, checked_at, outcome)
+             SELECT $1, now() + age, outcome FROM (VALUES
+                 (interval '-24 hours -1 microsecond', 'down'),
+                 (interval '-24 hours', 'unknown'),
+                 (interval '-23 hours', 'down'),
+                 (interval '-23 hours +1 minute', 'up'),
+                 (interval '-23 hours +2 minutes', 'unknown'),
+                 (interval '-22 hours', 'unknown'),
+                 (interval '-22 hours +1 minute', 'up'),
+                 (interval '-90 minutes', 'unknown'),
+                 (interval '-30 minutes', 'up'),
+                 (interval '0', 'up'),
+                 (interval '1 minute', 'down')
+             ) AS sample(age, outcome)",
+        )
+        .bind(monitor.id)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO incidents (id, monitor_id, started_at, ended_at, error_kind, status_code)
+             VALUES ($1, $3, now() - interval '1 day', now() - interval '12 hours', 'connect', NULL),
+                    ($2, $3, now() - interval '23 hours', NULL, 'status', 503)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(monitor.id)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let (detail, _) = PgMonitorRepository::find_on(&mut transaction, owner, monitor.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            detail.history[..4],
+            [
+                HistoryHour::Unknown,
+                HistoryHour::Down,
+                HistoryHour::Up,
+                HistoryHour::None
+            ]
+        );
+        assert_eq!(
+            detail.history[22..],
+            [HistoryHour::Unknown, HistoryHour::Up]
+        );
+        assert_eq!(detail.down_error_kind, Some(ErrorKind::Status));
+        assert_eq!(detail.down_status_code, Some(503));
+        transaction.commit().await.unwrap();
+
+        let mut query = domain::monitor::MonitorQuery {
+            page: PageRequest::new(1, 1).unwrap(),
+            machine_id: None,
+            state: None,
+        };
+        let list = repo.list(owner, query).await.unwrap();
+        assert_eq!(list.items[0].history[22..], detail.history[22..]);
+        assert_eq!(list.items[0].down_error_kind, detail.down_error_kind);
+        assert_eq!(list.items[0].down_status_code, detail.down_status_code);
+        assert!(repo.list(other, query).await.unwrap().items.is_empty());
+        assert!(matches!(
+            repo.find(other, monitor.id).await,
+            Err(MonitorError::NotFound)
+        ));
+
+        set_state(&pool, monitor.id, "down", false).await;
+        let paused = repo.pause(owner, monitor.id).await.unwrap();
+        assert!(paused.paused);
+        assert_eq!(paused.history[22..], detail.history[22..]);
+        assert_eq!(paused.down_error_kind, None);
+        assert_eq!(paused.down_status_code, None);
+
+        query.page = PageRequest::new(2, 1).unwrap();
+        let empty_page = repo.list(owner, query).await.unwrap();
+        assert!(empty_page.items.is_empty());
+        assert_eq!(empty_page.total, 1);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn latency_averages_only_up_checks_and_excludes_future_checks(pool: PgPool) {
+        migrate_for_test(&pool).await;
+        let owner = insert_user(&pool).await;
+        let other = insert_user(&pool).await;
+        let machine = insert_machine(&pool, owner).await;
+        let repo = PgMonitorRepository::new(pool.clone());
+        let monitor = insert_monitor(
+            &repo,
+            owner,
+            machine,
+            "monitor",
+            "https://example.test/",
+            None,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO checks (monitor_id, checked_at, outcome, latency_ms)
+             SELECT $1, now() + age, outcome, latency_ms FROM (VALUES
+                 (interval '-25 hours', 'up', 900),
+                 (interval '-23 hours -55 minutes', 'up', 42),
+                 (interval '-25 minutes', 'down', 999),
+                 (interval '-10 minutes', 'up', 123),
+                 (interval '-9 minutes', 'up', 124),
+                 (interval '-8 minutes', 'unknown', 700),
+                 (interval '-7 minutes', 'down', 500),
+                 (interval '1 minute', 'up', 800)
+             ) AS sample(age, outcome, latency_ms)",
+        )
+        .bind(monitor.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let latency = repo.latency(owner, monitor.id).await.unwrap();
+        assert_eq!(latency.points.len(), 96);
+        assert_eq!(
+            latency.points[0].started_at,
+            latency.observed_at - Duration::hours(24)
+        );
+        assert_eq!(latency.points[0].latency_ms, Some(42));
+        for (index, point) in latency.points.iter().enumerate().skip(1) {
+            let (mean, down) = match index {
+                94 => (None, true),
+                95 => (Some(124), true),
+                _ => (None, false),
+            };
+            assert_eq!(
+                point.started_at,
+                latency.observed_at - Duration::minutes((96 - index as i64) * 15)
+            );
+            assert_eq!(point.latency_ms, mean);
+            assert_eq!(point.down, down);
+        }
+        assert!(matches!(
+            repo.latency(other, monitor.id).await,
+            Err(MonitorError::NotFound)
+        ));
     }
 
     #[sqlx::test(migrations = false)]

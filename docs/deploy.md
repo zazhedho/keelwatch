@@ -184,7 +184,8 @@ code `too_many_requests`; the desktop displays “Terlalu banyak percobaan. Tung
 
 The access log records `$uri`, not `$request` or `$request_uri`, and does not include `$args`, `$query_string`, or
 `$http_referer`. It therefore omits `/reset-password` tokens in query strings and omits Referer values from requests
-originating at that page.
+originating at that page. The HTTPS location for `/reset-password` discards its nginx error log because upstream
+errors can quote the original query. Its status still appears in the access log.
 
 ## 6. Start Keelwatch and create the first admin
 

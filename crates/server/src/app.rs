@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use authkit::{Config as AuthConfig, Kit, Mailer};
 use domain::machine::MachineService;
 use domain::monitor::MonitorService;
+use domain::settings::SettingsService;
 use infra::database::{self, PgPool};
 use infra::machine::PgMachineRepository;
 use infra::mail::SmtpSender;
@@ -16,6 +17,7 @@ use infra::monitor::{
     HttpConnectivity, HttpProber, PgAlertRepository, PgMonitorRepository, PgScheduleRepository,
 };
 use infra::redis::{self, ConnectionManager};
+use infra::settings::PgSettingsRepository;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -86,6 +88,7 @@ impl App {
         let services = Services {
             machine: machine_service(&pool),
             monitor: monitor_service(&pool, prober.clone()),
+            settings: settings_service(&pool),
         };
         let mail = Arc::new(SmtpSender::new(config.smtp).context("cannot configure SMTP")?);
         let kit = make_kit(config.auth, mail.clone(), &pool, redis)?;
@@ -193,6 +196,12 @@ fn monitor_service(pool: &PgPool, prober: Arc<HttpProber>) -> Arc<MonitorService
     ))
 }
 
+fn settings_service(pool: &PgPool) -> Arc<SettingsService> {
+    Arc::new(SettingsService::new(Arc::new(PgSettingsRepository::new(
+        pool.clone(),
+    ))))
+}
+
 pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
     let pool = database::connect(&config.database).await?;
     let redis = redis::connect(&config.redis).await?;
@@ -207,7 +216,10 @@ fn make_kit(
     pool: &PgPool,
     redis: ConnectionManager,
 ) -> anyhow::Result<Kit> {
-    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer(mail));
+    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer {
+        sender: mail,
+        settings: PgSettingsRepository::new(pool.clone()),
+    });
     Kit::new(auth, pool.clone(), redis, Some(mailer)).context("cannot initialize authkit")
 }
 
@@ -857,6 +869,7 @@ mod tests {
         let services = Services {
             machine: machine_service(&pool),
             monitor: monitor_service(&pool, Arc::new(HttpProber::new().unwrap())),
+            settings: settings_service(&pool),
         };
         let router = api::router(services, &kit, &config.http, Arc::new(readiness));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -994,6 +1007,7 @@ mod tests {
                 ("POST", &format!("{path}/resume"), ""),
                 ("GET", &format!("{path}/checks"), ""),
                 ("GET", &format!("{path}/incidents"), ""),
+                ("GET", &format!("{path}/latency"), ""),
             ];
             for (method, route, body) in routes {
                 let response =
@@ -1043,7 +1057,7 @@ mod tests {
             200
         );
         let (subject, message) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
-        assert_eq!(subject, "Atur password akun Keelwatch kamu");
+        assert_eq!(subject, "Set your Keelwatch account password");
         let token = message
             .lines()
             .find_map(|line| line.strip_prefix("http://localhost:8090/reset-password?token="))
@@ -1052,8 +1066,8 @@ mod tests {
             token.as_ref().is_some_and(|token| !token.is_empty()),
             "password reset link token is missing"
         );
-        assert!(message.contains("Tautan ini berlaku selama 15 menit."));
-        assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
+        assert!(message.contains("This link expires in 15 minutes."));
+        assert!(message.contains("Ignore this email if you did not request it."));
         let token = token.unwrap();
         let password = random_password();
         let request = format!(r#"{{"token":"{token}","password":"{password}"}}"#);
@@ -1088,10 +1102,144 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn password_reset_mail_uses_the_accounts_saved_language(pool: PgPool) {
+        let running = start(config(&pool)).await;
+        let (email, password) = create_admin(&running).await;
+        let token = login(running.address, &email, &password).await;
+        let settings = send_with_token(
+            running.address,
+            "PUT",
+            "/api/settings",
+            r#"{"language":"id"}"#,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(settings.split(' ').nth(1), Some("200"));
+
+        let request = format!(r#"{{"email":"{email}"}}"#);
+        assert_eq!(
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/forgot",
+                &request
+            )
+            .await,
+            200
+        );
+        let (subject, body) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert_eq!(subject, "Atur password akun Keelwatch kamu");
+        assert!(body.contains("Tautan ini berlaku selama 15 menit."));
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn password_reset_mail_uses_english_if_language_lookup_fails(pool: PgPool) {
+        let running = start(config(&pool)).await;
+        let (email, _) = create_admin(&running).await;
+        sqlx::query("ALTER TABLE user_settings RENAME TO user_settings_unavailable")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let request = format!(r#"{{"email":"{email}"}}"#);
+        assert_eq!(
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/forgot",
+                &request
+            )
+            .await,
+            200
+        );
+        let (subject, body) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert_eq!(subject, "Set your Keelwatch account password");
+        assert!(body.contains("This link expires in 15 minutes."));
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn forgot_password_replies_the_same_for_active_deleted_and_unknown_accounts(
+        pool: PgPool,
+    ) {
+        let mut config = config(&pool);
+        config.auth.registration = authkit::Registration::Open;
+        let running = start(config).await;
+        let (deleted, _) = create_admin(&running).await;
+        let active = format!("active-{}@example.test", uuid::Uuid::new_v4());
+        let unknown = format!("unknown-{}@example.test", uuid::Uuid::new_v4());
+        let registration = format!(
+            r#"{{"name":"Test User","email":"{active}","password":"{}"}}"#,
+            random_password()
+        );
+        assert_eq!(
+            status(running.address, "POST", "/api/auth/register", &registration).await,
+            201
+        );
+        sqlx::query("UPDATE users SET deleted_at = now() WHERE email = $1")
+            .bind(&deleted)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut replies = Vec::new();
+        for email in [&active, &deleted, &unknown] {
+            let request = format!(r#"{{"email":"{email}"}}"#);
+            let reply = send(
+                running.address,
+                "POST",
+                "/api/auth/password/forgot",
+                &request,
+            )
+            .await;
+            assert_eq!(reply.split(' ').nth(1), Some("200"));
+            let mut body: Value =
+                serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+            body.as_object_mut().unwrap().remove("log_id");
+            replies.push(body);
+        }
+        assert_eq!(replies[0], replies[1]);
+        assert_eq!(replies[0], replies[2]);
+
+        let base = test_url("TEST_MAILPIT_URL");
+        let _ = mailpit_message(&base, &active).await;
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+
+        let client = infra::http::client_builder().unwrap().build().unwrap();
+        for email in [deleted, unknown] {
+            let body: Value = client
+                .get(format!("{base}/api/v1/search"))
+                .query(&[("query", format!("to:{email}"))])
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(body["messages"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn a_dead_service_sends_one_email(pool: PgPool) {
         let running = start_real(config(&pool)).await;
         let (email, password) = create_admin(&running).await;
         let token = login(running.address, &email, &password).await;
+        let settings = send_with_token(
+            running.address,
+            "PUT",
+            "/api/settings",
+            r#"{"language":"id"}"#,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(settings.split(' ').nth(1), Some("200"));
         let machine = create_machine(running.address, &token, "Test machine").await;
         let machine_id = machine.rsplit('/').next().unwrap();
         let owner_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")

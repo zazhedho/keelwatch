@@ -1,14 +1,15 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::shared::{Page, PageRequest};
 
 use super::{
-    Check, CheckResult, Incident, Monitor, MonitorError, MonitorQuery, MonitorRepository, Outcome,
-    Prober, State, Uptime, ValidMonitor, ValidMonitorUpdate,
+    Check, CheckResult, HISTORY_HOURS, HistoryHour, Incident, LATENCY_POINTS, Latency,
+    LatencyPoint, Monitor, MonitorError, MonitorQuery, MonitorRepository, Outcome, Prober, State,
+    Uptime, ValidMonitor, ValidMonitorUpdate,
 };
 
 pub struct FakeProber;
@@ -90,6 +91,9 @@ impl MonitorRepository for FakeMonitorRepository {
             paused: false,
             state: State::Pending,
             down_since: None,
+            down_error_kind: None,
+            down_status_code: None,
+            history: [HistoryHour::None; HISTORY_HOURS],
             last_checked_at: None,
             observed_at: now,
             last_latency_ms: None,
@@ -217,6 +221,23 @@ impl MonitorRepository for FakeMonitorRepository {
             items: Vec::new(),
             total: 0,
             request: page,
+        })
+    }
+
+    async fn latency(&self, owner: Uuid, id: Uuid) -> Result<Latency, MonitorError> {
+        self.find(owner, id).await?;
+        let observed_at = OffsetDateTime::now_utc();
+        let points = (1..=LATENCY_POINTS)
+            .rev()
+            .map(|bucket| LatencyPoint {
+                started_at: observed_at - Duration::minutes(15 * bucket as i64),
+                latency_ms: None,
+                down: false,
+            })
+            .collect();
+        Ok(Latency {
+            observed_at,
+            points,
         })
     }
 

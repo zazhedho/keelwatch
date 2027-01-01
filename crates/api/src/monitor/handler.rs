@@ -9,7 +9,7 @@ use domain::shared::PageRequest;
 use uuid::Uuid;
 
 use super::dto::{
-    CheckResponse, CreateRequest, HistoryParams, IncidentResponse, ListParams,
+    CheckResponse, CreateRequest, HistoryParams, IncidentResponse, LatencyResponse, ListParams,
     MonitorDetailResponse, MonitorResponse, UpdateRequest,
 };
 use crate::error::ApiError;
@@ -97,6 +97,15 @@ pub(super) async fn checks(
     let page = PageRequest::try_from(params).map_err(ApiError::BadRequest)?;
     let page = service.checks(scope.user_id, id, page).await?;
     Ok(paginated(page, CheckResponse::from))
+}
+
+pub(super) async fn latency(
+    State(service): Service,
+    scope: Scope,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let latency = service.latency(scope.user_id, id).await?;
+    Ok(success(StatusCode::OK, LatencyResponse::from(latency)))
 }
 
 pub(super) async fn incidents(

@@ -1,44 +1,28 @@
 import type { ReactNode } from "react";
 
+import { useText } from "../lib/i18n";
+
 export type Page =
   | { name: "overview" }
   | { name: "machine"; id: string }
   | { name: "monitor"; id: string }
-  | { name: "users" }
-  | { name: "account" };
+  | { name: "settings" };
 
-export function AppShell({
-  page,
-  canSeeUsers,
-  userName,
-  onNavigate,
-  onAddMachine,
-  children,
-}: {
-  page: Page;
-  canSeeUsers: boolean;
-  userName: string;
-  onNavigate: (page: Page) => void;
-  onAddMachine: () => void;
-  children: ReactNode;
-}) {
-  const navItem = (name: string, target: Page) => (
-    <button type="button" aria-current={page.name === target.name ? "page" : undefined} onClick={() => onNavigate(target)}>{name}</button>
-  );
+export function AppShell({ page, onNavigate, children }: { page: Page; onNavigate: (page: Page) => void; children: ReactNode }) {
+  const { t } = useText();
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">Keelwatch</div>
-        <nav aria-label="Menu utama">
-          {navItem("Ringkasan", { name: "overview" })}
-          {canSeeUsers && navItem("Pengguna", { name: "users" })}
-          {navItem("Akun", { name: "account" })}
-        </nav>
-        <div className="sidebar-bottom">
-          <button className="button button--primary" type="button" onClick={onAddMachine}>Tambah server</button>
-          <p className="sidebar-user">{userName}</p>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">Keelwatch</div>
+          <nav aria-label={t.nav.label}>
+            {(["overview", "settings"] as const).map((name) => {
+              const active = (name === "settings") === (page.name === "settings");
+              return <button key={name} type="button" className={active ? "active" : undefined} aria-current={page.name === name ? "page" : undefined} onClick={() => onNavigate({ name })}>{t.nav[name]}</button>;
+            })}
+          </nav>
         </div>
-      </aside>
+      </header>
       <main className="main-content">{children}</main>
     </div>
   );

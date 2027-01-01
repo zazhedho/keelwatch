@@ -11,8 +11,9 @@ pub mod fake;
 
 pub use alert::{Alert, AlertBatch, AlertKind, AlertRepository};
 pub use entity::{
-    Check, CheckResult, ErrorKind, Incident, Monitor, MonitorInput, MonitorQuery,
-    MonitorUpdateInput, Outcome, State, Uptime, ValidMonitor, ValidMonitorUpdate,
+    Check, CheckResult, ErrorKind, HISTORY_HOURS, HistoryHour, Incident, LATENCY_POINTS, Latency,
+    LatencyPoint, Monitor, MonitorInput, MonitorQuery, MonitorUpdateInput, Outcome, State, Uptime,
+    ValidMonitor, ValidMonitorUpdate,
 };
 pub use error::MonitorError;
 pub use prober::{Connectivity, Prober};
