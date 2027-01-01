@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 export type Page =
   | { name: "overview" }
@@ -25,26 +25,57 @@ export function pathOf(page: Page): string {
   return "/";
 }
 
-export function usePage(): [Page, (page: Page, options?: { replace?: boolean }) => void] {
-  const [page, setPage] = useState<Page>(() => parsePath(window.location.pathname) ?? { name: "overview" });
-  useEffect(() => {
-    if (!parsePath(window.location.pathname)) window.history.replaceState(null, "", "/");
-    const pop = () => setPage(parsePath(window.location.pathname) ?? { name: "overview" });
-    window.addEventListener("popstate", pop);
-    window.addEventListener("keelwatch:navigate", pop);
-    return () => {
-      window.removeEventListener("popstate", pop);
-      window.removeEventListener("keelwatch:navigate", pop);
-    };
-  }, []);
-  const navigate = useCallback((next: Page, options?: { replace?: boolean }) => {
-    const path = pathOf(next);
-    const currentPath = parsePath(window.location.pathname);
-    if (currentPath && pathOf(currentPath) === path) return;
-    window.history[options?.replace ? "replaceState" : "pushState"](null, "", path);
-    setPage(next);
+const listeners = new Set<() => void>();
+let currentPage: Page | undefined;
+let listening = false;
+
+function snapshot(): Page {
+  currentPage ??= parsePath(window.location.pathname) ?? { name: "overview" };
+  return currentPage;
+}
+
+function updateFromAddress() {
+  const path = window.location.pathname;
+  const parsed = parsePath(path);
+  const next = parsed ?? { name: "overview" };
+  if (!parsed && path !== "/") window.history.replaceState(null, "", "/");
+  if (pathOf(snapshot()) === pathOf(next)) return;
+  currentPage = next;
+  listeners.forEach((listener) => listener());
+}
+
+export function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!listening) {
+    window.addEventListener("popstate", updateFromAddress);
+    window.addEventListener("keelwatch:navigate", updateFromAddress);
+    listening = true;
+  }
+  updateFromAddress();
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && listening) {
+      window.removeEventListener("popstate", updateFromAddress);
+      window.removeEventListener("keelwatch:navigate", updateFromAddress);
+      listening = false;
+    }
+  };
+}
+
+export function navigate(next: Page, options?: { replace?: boolean }) {
+  const path = pathOf(next);
+  const currentPath = parsePath(window.location.pathname);
+  if (currentPath && pathOf(currentPath) === path) {
     window.dispatchEvent(new Event("keelwatch:navigate"));
-    if (!options?.replace) window.scrollTo(0, 0);
-  }, []);
-  return [page, navigate];
+    return;
+  }
+  window.history[options?.replace ? "replaceState" : "pushState"](null, "", path);
+  currentPage = next;
+  listeners.forEach((listener) => listener());
+  window.dispatchEvent(new Event("keelwatch:navigate"));
+  if (!options?.replace) window.scrollTo(0, 0);
+}
+
+export function usePage(): Page {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

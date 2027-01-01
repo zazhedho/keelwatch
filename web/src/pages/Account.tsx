@@ -9,13 +9,12 @@ import { FormNotice, Notice } from "../components/Notice";
 import { api, fieldError, formError } from "../lib/api";
 import { pickedLanguage, useText } from "../lib/i18n";
 import { getData, languageSave, SessionGate } from "../lib/queries";
-import { usePage } from "../lib/route";
+import { navigate } from "../lib/route";
 import type { Profile, Session } from "../lib/types";
 
 export function Account({ gate, profile }: { gate: SessionGate; profile: Profile }) {
   const { t, format, language: current } = useText();
   const queryClient = useQueryClient();
-  const [, setPage] = usePage();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: () => getData<Session[]>(gate, "/api/auth/sessions") });
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordChanged, setPasswordChanged] = useState(false);
@@ -29,7 +28,7 @@ export function Account({ gate, profile }: { gate: SessionGate; profile: Profile
   });
   const signOut = useMutation({
     mutationFn: () => gate.run(() => api.logout()),
-    onSuccess: () => { gate.expire(); setPage({ name: "overview" }, { replace: true }); },
+    onSuccess: () => { gate.expire(); navigate({ name: "overview" }, { replace: true }); },
   });
   const refreshSessions = () => queryClient.invalidateQueries({ queryKey: ["sessions"] });
   const endSession = useMutation({

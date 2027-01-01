@@ -10,7 +10,7 @@ function HistoryStrip({ history, label }: { history: HistoryHour[]; label: strin
 }
 
 // The name button covers its whole card, so a click anywhere opens the service.
-function ServiceCard({ monitor, onOpen }: { monitor: Monitor; onOpen: (id: string) => void }) {
+function ServiceCard({ monitor }: { monitor: Monitor }) {
   const { t, format } = useText();
   const status = serviceStatus(monitor);
   const result = {
@@ -29,7 +29,7 @@ function ServiceCard({ monitor, onOpen }: { monitor: Monitor; onOpen: (id: strin
       <StatusMark status={status} detail={status === "down" && monitor.down_since ? format.shortDuration(secondsSince(monitor.down_since)) : undefined} />
       <Icon name="next" />
     </div>
-    <h3><Link className="card-button" to={{ name: "monitor", id: monitor.id }} onClick={() => onOpen(monitor.id)}>{monitor.name}</Link></h3>
+    <h3><Link className="card-button" to={{ name: "monitor", id: monitor.id }}>{monitor.name}</Link></h3>
     <p className="card-url">{monitor.url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</p>
     {monitor.history && history && <HistoryStrip history={monitor.history} label={history} />}
     <div className="card-foot">
@@ -39,7 +39,7 @@ function ServiceCard({ monitor, onOpen }: { monitor: Monitor; onOpen: (id: strin
   </li>;
 }
 
-export function ServiceCards({ monitors, onOpen }: { monitors: Monitor[]; onOpen: (id: string) => void }) {
+export function ServiceCards({ monitors }: { monitors: Monitor[] }) {
   // Safari drops the list role from lists without bullets.
-  return <ul className="service-cards" role="list">{monitors.map((monitor) => <ServiceCard key={monitor.id} monitor={monitor} onOpen={onOpen} />)}</ul>;
+  return <ul className="service-cards" role="list">{monitors.map((monitor) => <ServiceCard key={monitor.id} monitor={monitor} />)}</ul>;
 }

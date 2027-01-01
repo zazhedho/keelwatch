@@ -17,15 +17,13 @@ import { serviceStatus, sortMonitors } from "../components/StatusMark";
 export function Machine({
   id,
   gate,
-  onOpenMonitor,
   onAddMonitor,
   onBack,
 }: {
   id: string;
   gate: SessionGate;
-  onOpenMonitor: (id: string) => void;
   onAddMonitor: (machineId: string) => void;
-  onBack: (notice?: "serverGone", replace?: boolean) => void;
+  onBack: (notice?: "serverGone") => void;
 }) {
   const { t } = useText();
   const queryClient = useQueryClient();
@@ -38,7 +36,7 @@ export function Machine({
     queryClient.removeQueries({ queryKey: ["monitors", id] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-    onBack("serverGone", true);
+    onBack("serverGone");
   };
   useEffect(() => {
     if (isNotFound(machine.error)) handleMissing();
@@ -48,7 +46,7 @@ export function Machine({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
       void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-      onBack("serverGone", true);
+      onBack();
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
@@ -58,7 +56,7 @@ export function Machine({
   useEffect(() => { document.title = record ? record.name : t.server.title; }, [record?.name, t.server.title]);
   useEffect(() => {
     if (record && !focused.current) {
-      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
+      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus({ preventScroll: true });
       focused.current = true;
     }
   }, [record]);
@@ -85,7 +83,7 @@ export function Machine({
         <div className="group-heading"><h2 id="machine-services-title">{t.server.services}</h2><button className="button button--soft button--icon" type="button" aria-label={t.service.add} onClick={() => onAddMonitor(id)}><Icon name="plus" />{t.service.short}</button></div>
         {monitors.isError && !monitors.data && <><Notice>{formError(t, monitors.error) ?? t.service.listFailed}</Notice><button className="button button--small" type="button" onClick={() => void monitors.refetch()}>{t.common.retry}</button></>}
         {monitors.error && monitors.data && <DataTimestamp updatedAt={monitors.dataUpdatedAt} error={monitors.error} />}
-        {services.length > 0 && <ServiceCards monitors={services} onOpen={onOpenMonitor} />}
+        {services.length > 0 && <ServiceCards monitors={services} />}
         {monitors.data?.length === 0 && <p className="sheet empty-sheet">{t.server.empty}</p>}
       </section>
       <button className="text-button text-button--danger" type="button" onClick={() => setConfirmDelete(true)}>{t.server.remove}</button>

@@ -7,15 +7,15 @@ import type { Profile } from "../lib/types";
 import { Account } from "./Account";
 import { Users } from "./Users";
 import { Link } from "../components/Link";
-import type { Page } from "../lib/route";
+import { navigate, type Page } from "../lib/route";
 
-export function Settings({ gate, profile, page, onNavigate }: { gate: SessionGate; profile: Profile; page: Extract<Page, { name: "settings" }>; onNavigate: (page: Page, options?: { replace?: boolean }) => void }) {
+export function Settings({ gate, profile, page }: { gate: SessionGate; profile: Profile; page: Extract<Page, { name: "settings" }> }) {
   const { t } = useText();
   const canSeeUsers = can(profile, "users:list") || can(profile, "users:create");
   const current = canSeeUsers ? page.tab : "account";
   useEffect(() => {
-    if (!canSeeUsers && page.tab === "users") onNavigate({ name: "settings", tab: "account" }, { replace: true });
-  }, [canSeeUsers, page.tab, onNavigate]);
+    if (!canSeeUsers && page.tab === "users") navigate({ name: "settings", tab: "account" }, { replace: true });
+  }, [canSeeUsers, page.tab]);
   return (
     <section className="page">
       <div className="band">
@@ -23,7 +23,7 @@ export function Settings({ gate, profile, page, onNavigate }: { gate: SessionGat
         {canSeeUsers && <nav className="tabs" aria-label={t.settings.title}>
           {(["account", "users"] as const).map((name) => {
             const target: Page = { name: "settings", tab: name };
-            return <Link key={name} to={target} aria-current={current === name ? "page" : undefined} onClick={() => onNavigate(target)}>{t.settings[name]}</Link>;
+            return <Link key={name} to={target} aria-current={current === name ? "page" : undefined}>{t.settings[name]}</Link>;
           })}
         </nav>}
       </div>

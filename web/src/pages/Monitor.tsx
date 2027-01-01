@@ -25,7 +25,7 @@ export function Monitor({
 }: {
   id: string;
   gate: SessionGate;
-  onBack: (machineId?: string, notice?: "serviceGone", replace?: boolean) => void;
+  onBack: (machineId?: string, notice?: "serviceGone") => void;
 }) {
   const { t, format } = useText();
   const queryClient = useQueryClient();
@@ -90,7 +90,7 @@ export function Monitor({
       queryClient.removeQueries({ queryKey: ["monitor", id] });
       queryClient.removeQueries({ queryKey: ["checks", id] });
       queryClient.removeQueries({ queryKey: ["incidents", id] });
-      onBack(monitor.data?.machine_id, "serviceGone", true);
+      onBack(monitor.data?.machine_id);
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
@@ -99,7 +99,7 @@ export function Monitor({
   useEffect(() => { document.title = record ? record.name : t.service.title; }, [record?.name, t.service.title]);
   useEffect(() => {
     if (record && !focused.current) {
-      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
+      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus({ preventScroll: true });
       focused.current = true;
     }
   }, [record]);

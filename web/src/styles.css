@@ -146,8 +146,8 @@ p { line-height: 1.5; }
 .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); max-width: var(--content-width); margin: 0 auto; }
 .brand { margin: 0; font-size: var(--type-lead); font-weight: 700; letter-spacing: -0.01em; }
 .topbar nav { display: flex; gap: var(--space-1); }
-.topbar nav :is(button, a), .tabs :is(button, a) { display: inline-flex; align-items: center; min-height: 2.5rem; padding: var(--space-2) var(--space-4); border: 0; border-radius: 99rem; background: transparent; color: var(--color-on-band); font-weight: 600; text-decoration: none; }
-.topbar nav :is(button, a):hover, .tabs :is(button, a):hover, .topbar nav a.active, .tabs a[aria-current] { background: var(--band-deep); }
+.topbar nav a, .tabs a { display: inline-flex; align-items: center; min-height: 2.5rem; padding: var(--space-2) var(--space-4); border: 0; border-radius: 99rem; background: transparent; color: var(--color-on-band); font-weight: 600; text-decoration: none; }
+.topbar nav a:hover, .tabs a:hover, .topbar nav a.active, .tabs a[aria-current] { background: var(--band-deep); }
 .main-content { min-width: 0; padding: 0 var(--gutter) var(--space-10); }
 .page { width: min(100%, var(--content-width)); margin: 0 auto; }
 /* The shadow carries the color to both window edges without causing sideways scrolling. */
@@ -156,7 +156,7 @@ p { line-height: 1.5; }
 .band ~ :not(dialog) { position: relative; }
 .band--deep { margin-bottom: 0; padding-bottom: var(--space-4); }
 .band--facts { margin-bottom: -2.5rem; padding-bottom: 4.25rem; }
-:is(.band, .startup) :is(button, a):focus-visible, .topbar :is(button, a):focus-visible, .login-screen .language-switch button:focus-visible { outline-color: var(--color-on-band); }
+:is(.band, .startup) :is(button, a):focus-visible, .topbar a:focus-visible, .login-screen .language-switch button:focus-visible { outline-color: var(--color-on-band); }
 .page-heading { display: flex; align-items: end; justify-content: space-between; gap: var(--space-5); }
 .page-heading > div:first-child { min-width: 0; }
 .page-heading h1 { font-weight: 750; letter-spacing: -0.02em; line-height: 1.12; overflow-wrap: anywhere; text-wrap: balance; }

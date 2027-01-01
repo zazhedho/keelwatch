@@ -229,10 +229,100 @@ describe("desktop screens", () => {
     });
     render(<App />);
     const card = await screen.findByRole("link", { name: "API" });
+    const preventModifiedNavigation = (event: MouseEvent) => { if (event.metaKey || event.ctrlKey || event.shiftKey) event.preventDefault(); };
+    document.addEventListener("click", preventModifiedNavigation, true);
     fireEvent.click(card, { metaKey: true });
+    fireEvent.click(card, { ctrlKey: true });
+    fireEvent.click(card, { shiftKey: true });
+    document.removeEventListener("click", preventModifiedNavigation, true);
     expect(window.location.pathname).toBe("/");
     await userEvent.setup().click(card);
     expect(window.location.pathname).toBe(`/services/${monitorId}`);
+  });
+
+  it("returns to overview with its heading focused after browser Back", async () => {
+    signedIn((requestPath) => {
+      const path = String(requestPath);
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      if (path.startsWith("/api/monitors?")) return page([monitor()]);
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      return envelope(undefined);
+    });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: "API" }));
+    await screen.findByRole("heading", { name: "API" });
+    await act(async () => { window.history.back(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const overview = await screen.findByRole("heading", { name: "API sedang mati" });
+    expect(document.activeElement).toBe(overview);
+    expect(focus.mock.calls.some(([options]) => options?.preventScroll)).toBe(true);
+  });
+
+  it("replaces unknown addresses with /", async () => {
+    window.history.replaceState(null, "", "/lain");
+    signedIn(() => page([]));
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/");
+  });
+
+  it("closes a settings dialog when browser Back leaves settings", async () => {
+    signedIn(() => page([]));
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: "Pengaturan" }));
+    await user.click(await screen.findByRole("button", { name: "Ganti password" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => { window.history.back(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes server dialogs when history jumps to another server", async () => {
+    const otherId = "44444444-4444-4444-8444-444444444444";
+    window.history.replaceState(null, "", `/servers/${machineId}`);
+    signedIn((path) => {
+      if (path === `/api/machines/${machineId}`) return envelope({ ...machine(), name: "First server" });
+      if (path === `/api/machines/${otherId}`) return envelope({ ...machine(otherId), name: "Second server" });
+      if (String(path).startsWith("/api/monitors?")) return page([]);
+      return envelope(undefined);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "First server" });
+    await user.click(screen.getByRole("button", { name: "Ubah server" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    window.history.pushState(null, "", `/servers/${otherId}`);
+    fireEvent.popState(window);
+    expect(await screen.findByRole("heading", { name: "Second server" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes service dialogs when history jumps to another service", async () => {
+    const otherId = "44444444-4444-4444-8444-444444444444";
+    window.history.replaceState(null, "", `/services/${monitorId}`);
+    signedIn((path) => {
+      const value = String(path);
+      if (value === `/api/monitors/${monitorId}`) return envelope({ ...monitor({ name: "First service" }), uptime: { day: 99, week: 99, month: 99 } });
+      if (value === `/api/monitors/${otherId}`) return envelope({ ...monitor({ id: otherId, name: "Second service" }), uptime: { day: 99, week: 99, month: 99 } });
+      if (value === `/api/machines/${machineId}`) return envelope(machine());
+      if (value.endsWith("/latency")) throw apiError(404, "not_found");
+      if (value.endsWith("/incidents?page=1&limit=20")) return page([], 1, false, 20);
+      return envelope(undefined);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "First service" });
+    await user.click(screen.getByRole("button", { name: "Ubah layanan" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    window.history.pushState(null, "", `/services/${otherId}`);
+    fireEvent.popState(window);
+    expect(await screen.findByRole("heading", { name: "Second service" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("sets localized titles for the overview, server, service, and settings pages", async () => {
@@ -259,6 +349,33 @@ describe("desktop screens", () => {
     await user.click(screen.getByRole("link", { name: "Pengaturan" }));
     await screen.findByRole("heading", { name: "Pengaturan" });
     expect(document.title).toBe("Pengaturan · Keelwatch");
+  });
+
+  it("uses English titles for the same page types", async () => {
+    localStorage.setItem("keelwatch.language", "en");
+    signedIn((path) => {
+      const value = String(path);
+      if (value.startsWith("/api/machines?")) return page([machine()]);
+      if (value.startsWith("/api/monitors?")) return page([monitor()]);
+      if (value === `/api/machines/${machineId}`) return envelope(machine());
+      if (value === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
+      if (value.endsWith("/latency")) throw apiError(404, "not_found");
+      if (value.endsWith("/incidents?page=1&limit=20")) return page([], 1, false, 20);
+      return envelope(undefined);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("link", { name: "API" });
+    expect(document.title).toBe("Overview · Keelwatch");
+    await user.click(screen.getByRole("link", { name: "VPS Utama" }));
+    await screen.findByRole("heading", { name: "VPS Utama" });
+    expect(document.title).toBe("VPS Utama");
+    await user.click(screen.getByRole("link", { name: "API" }));
+    await screen.findByRole("heading", { name: "API" });
+    expect(document.title).toBe("API");
+    await user.click(screen.getByRole("link", { name: "Settings" }));
+    await screen.findByRole("heading", { name: "Settings" });
+    expect(document.title).toBe("Settings · Keelwatch");
   });
 
   it("clears cached account data and replaces the address when the profile changes", async () => {
@@ -307,6 +424,45 @@ describe("desktop screens", () => {
     await act(async () => { focusManager.setFocused(true); await vi.advanceTimersByTimeAsync(1); });
     expect(checks).toBeGreaterThan(2);
     expect(screen.getByRole("heading", { name: "Masuk" })).toBeTruthy();
+  });
+
+  it("keeps typed login fields during a 30-second offline poll and refocus", async () => {
+    let offline = false;
+    installFetch((path) => {
+      if (path === "/api/auth/me") return offline ? Promise.reject(new TypeError("network")) : apiError(401, "unauthorized");
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (String(path).startsWith("/api/machines?") || String(path).startsWith("/api/monitors?")) return page([]);
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("Email"), "rani@example.test");
+    await user.type(screen.getByLabelText("Password"), "StrongPass#9");
+    offline = true;
+    vi.useFakeTimers();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByRole("heading", { name: "Masuk" })).toBeTruthy();
+    expect(screen.getByLabelText("Email")).toHaveProperty("value", "rani@example.test");
+    expect(screen.getByLabelText("Password")).toHaveProperty("value", "StrongPass#9");
+  });
+
+  it("remounts the overview with new account data when the profile changes at /", async () => {
+    let changed = false;
+    installFetch((path) => {
+      if (path === "/api/auth/me") return envelope({ ...profile(), id: changed ? "44444444-4444-4444-8444-444444444444" : profile().id });
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (String(path).startsWith("/api/machines?")) return page([{ ...machine(), name: changed ? "Account two" : "Account one" }]);
+      if (String(path).startsWith("/api/monitors?")) return page([]);
+      return envelope([]);
+    });
+    render(<App />);
+    expect(await screen.findByRole("link", { name: "Account one" })).toBeTruthy();
+    changed = true;
+    await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); await Promise.resolve(); });
+    expect(await screen.findByRole("link", { name: "Account two" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Account one" })).toBeNull();
+    expect(window.location.pathname).toBe("/");
   });
 
   it("puts down services first and treats a new service as waiting for its first check", async () => {
@@ -820,6 +976,11 @@ describe("desktop screens", () => {
     const deleteDialog = await screen.findByRole("dialog", { name: "Hapus layanan" });
     await user.click(within(deleteDialog).getByRole("button", { name: "Hapus layanan" }));
     expect(await screen.findByRole("heading", { name: "VPS Utama" })).toBeTruthy();
+    expect(window.location.pathname).toBe(`/servers/${machineId}`);
+    expect(screen.queryByText("Layanan tidak lagi tersedia.")).toBeNull();
+    await act(async () => { window.history.back(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(await screen.findByRole("heading", { name: "VPS Utama" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "API baru" })).toBeNull();
     expect(window.location.pathname).toBe(`/servers/${machineId}`);
   });
 

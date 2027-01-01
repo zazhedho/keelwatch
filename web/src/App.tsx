@@ -12,7 +12,7 @@ import { Settings } from "./pages/Settings";
 import { api, AppError } from "./lib/api";
 import { isLanguage, LanguageProvider, pickedLanguage, useText, type Text } from "./lib/i18n";
 import { createQueryClient, getData, languageSave, SessionGate } from "./lib/queries";
-import { usePage, type Page } from "./lib/route";
+import { navigate, usePage, type Page } from "./lib/route";
 import type { Machine as MachineRecord, Monitor as MonitorRecord, Profile, Settings as SettingsRecord } from "./lib/types";
 
 export function App() {
@@ -24,16 +24,15 @@ export function App() {
 function AppContent({ gate }: { gate: SessionGate }) {
   const { t, setLanguage } = useText();
   const queryClient = useQueryClient();
-  const [page, setPage] = usePage();
+  const page = usePage();
   const [forcedOut, setForcedOut] = useState(false);
   const [signedInAfterLogin, setSignedInAfterLogin] = useState(false);
   const [sessionRecoveryOpen, setSessionRecoveryOpen] = useState(false);
   const session = useQuery({
     queryKey: ["session"],
     queryFn: () => gate.run(() => api.sessionState()),
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    staleTime: Infinity,
+    refetchInterval: false,
   });
   useEffect(() => {
     if (forcedOut || session.isPending || (!signedInAfterLogin && session.data !== "signed_in")) document.title = "Keelwatch";
@@ -64,10 +63,10 @@ function AppContent({ gate }: { gate: SessionGate }) {
     return <Login gate={gate} onAuthenticated={authenticated} onLanguage={(language) => { setLanguage(language); pickedLanguage.set(language); }} startupOffline={!!session.error && session.error instanceof Error && "kind" in session.error && session.error.kind === "offline"} />;
   }
   if (!signedInAfterLogin && (session.isPending || session.data !== "signed_in")) return <main className="startup"><p>{t.startup.session}</p></main>;
-  return <AuthenticatedApp gate={gate} page={page} setPage={setPage} />;
+  return <AuthenticatedApp gate={gate} page={page} />;
 }
 
-function AuthenticatedApp({ gate, page, setPage }: { gate: SessionGate; page: Page; setPage: (page: Page, options?: { replace?: boolean }) => void }) {
+function AuthenticatedApp({ gate, page }: { gate: SessionGate; page: Page }) {
   const { t, setLanguage } = useText();
   const queryClient = useQueryClient();
   const settings = useQuery({
@@ -94,14 +93,13 @@ function AuthenticatedApp({ gate, page, setPage }: { gate: SessionGate; page: Pa
     if (!current) return;
     if (profileId.current !== undefined && profileId.current !== current.id) {
       queryClient.clear();
-      setPage({ name: "overview" }, { replace: true });
+      navigate({ name: "overview" }, { replace: true });
       setNotice(null);
     }
     profileId.current = current.id;
-  }, [current?.id, queryClient, setPage]);
-  const setPageWithNotice = (next: Page, options?: { replace?: boolean }) => { setNotice(null); setPage(next, options); };
+  }, [current?.id, queryClient]);
   useEffect(() => {
-    document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
+    document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus({ preventScroll: true });
   }, [page, current?.id]);
   useEffect(() => {
     if (!current) { document.title = "Keelwatch"; return; }
@@ -129,17 +127,17 @@ function AuthenticatedApp({ gate, page, setPage }: { gate: SessionGate; page: Pa
   if (!current) return <main className="startup"><Notice>{profile.error instanceof Error && "kind" in profile.error && profile.error.kind === "offline" ? t.common.offline : t.startup.accountFailed}</Notice><button className="button" type="button" onClick={() => void profile.refetch()}>{t.common.retry}</button></main>;
 
   const content = page.name === "overview" ? (
-    <Overview gate={gate} onOpenMachine={() => setNotice(null)} onOpenMonitor={() => setNotice(null)} onAddMachine={() => { setNotice(null); setAddingMachine(true); }} onAddMonitor={setAddingMonitorTo} />
+    <Overview gate={gate} onAddMachine={() => { setNotice(null); setAddingMachine(true); }} onAddMonitor={setAddingMonitorTo} />
   ) : page.name === "machine" ? (
-    <Machine id={page.id} gate={gate} onOpenMonitor={() => setNotice(null)} onAddMonitor={setAddingMonitorTo} onBack={(reason, replace) => { setPageWithNotice({ name: "overview" }, { replace }); setNotice(reason ?? null); }} />
+    <Machine key={page.id} id={page.id} gate={gate} onAddMonitor={setAddingMonitorTo} onBack={(reason) => { navigate({ name: "overview" }, { replace: true }); if (reason) setNotice(reason); }} />
   ) : page.name === "monitor" ? (
-    <Monitor id={page.id} gate={gate} onBack={(machineId, reason, replace) => { setPageWithNotice(machineId ? { name: "machine", id: machineId } : { name: "overview" }, { replace: replace ?? !!reason }); setNotice(reason ?? null); }} />
+    <Monitor key={page.id} id={page.id} gate={gate} onBack={(machineId, reason) => { navigate(machineId ? { name: "machine", id: machineId } : { name: "overview" }, { replace: true }); if (reason) setNotice(reason); }} />
   ) : (
-    <Settings gate={gate} profile={current} page={page} onNavigate={setPage} />
+    <Settings gate={gate} profile={current} page={page} />
   );
 
   return <>
-    <AppShell page={page} onNavigate={() => setNotice(null)}>
+    <AppShell page={page}>
       <div className="floating-notices">
         {notice && <Notice tone="info">{t.notices[notice]}</Notice>}
         {profile.error && profile.dataUpdatedAt > 0 && <DataTimestamp updatedAt={profile.dataUpdatedAt} error={profile.error} />}
@@ -148,14 +146,12 @@ function AuthenticatedApp({ gate, page, setPage }: { gate: SessionGate; page: Pa
     </AppShell>
     {addingMachine && <MachineFormDialog gate={gate} initial={null} onClose={() => setAddingMachine(false)} onSaved={(machine: MachineRecord) => {
       setAddingMachine(false);
-      setNotice(null);
-      setPageWithNotice({ name: "machine", id: machine.id });
+      navigate({ name: "machine", id: machine.id });
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
     }} />}
     {addingMonitorTo && <MonitorFormDialog gate={gate} machineId={addingMonitorTo} initial={null} onClose={() => setAddingMonitorTo(null)} onSaved={(monitor: MonitorRecord) => {
       setAddingMonitorTo(null);
-      setNotice(null);
-      setPageWithNotice({ name: "monitor", id: monitor.id });
+      navigate({ name: "monitor", id: monitor.id });
       void queryClient.invalidateQueries({ queryKey: ["monitors"] });
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
     }} />}

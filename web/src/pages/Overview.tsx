@@ -31,14 +31,10 @@ function situation(t: Text, machines: number, monitors: Monitor[], count: Counts
 
 export function Overview({
   gate,
-  onOpenMachine,
-  onOpenMonitor,
   onAddMachine,
   onAddMonitor,
 }: {
   gate: SessionGate;
-  onOpenMachine: (id: string) => void;
-  onOpenMonitor: (id: string) => void;
   onAddMachine: () => void;
   onAddMonitor: (machineId: string) => void;
 }) {
@@ -48,7 +44,7 @@ export function Overview({
   const focused = useRef(false);
   useEffect(() => {
     if (!focused.current && ((machines.data !== undefined && monitors.data !== undefined) || (machines.isError && !machines.data) || (monitors.isError && !monitors.data))) {
-      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus();
+      document.querySelector<HTMLElement>(".main-content h1[tabindex='-1']")?.focus({ preventScroll: true });
       focused.current = true;
     }
   }, [machines.data, machines.isError, monitors.data, monitors.isError]);
@@ -98,11 +94,11 @@ export function Overview({
       {groups.length === 0 && <p className="empty-inline">{t.overview.noServersHint}</p>}
       {groups.map(({ machine, rows }) => <section className="service-group" key={machine.id} aria-labelledby={`machine-${machine.id}`}>
         <div className="group-heading">
-          <h2 id={`machine-${machine.id}`}><Link className="heading-button" to={{ name: "machine", id: machine.id }} onClick={() => onOpenMachine(machine.id)}>{machine.name}<Icon name="next" /></Link></h2>
+          <h2 id={`machine-${machine.id}`}><Link className="heading-button" to={{ name: "machine", id: machine.id }}>{machine.name}<Icon name="next" /></Link></h2>
           {machine.note && <p title={machine.note}>{machine.note}</p>}
           <button className="button button--soft button--icon" type="button" aria-label={t.service.addTo(machine.name)} onClick={() => onAddMonitor(machine.id)}><Icon name="plus" />{t.service.short}</button>
         </div>
-        {rows.length ? <ServiceCards monitors={rows} onOpen={onOpenMonitor} /> : <p className="sheet empty-sheet">{t.overview.noServices}</p>}
+        {rows.length ? <ServiceCards monitors={rows} /> : <p className="sheet empty-sheet">{t.overview.noServices}</p>}
       </section>)}
     </section>
   );
