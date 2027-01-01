@@ -32,23 +32,18 @@ function errorDetails(value: unknown): ApiFieldError[] {
 }
 
 export function toAppError(value: unknown): AppError {
-  if (value instanceof AppError) return value;
-  const error = record(value);
-  if (!error) return new AppError("internal");
-  const kind = error.kind;
-  if (kind === "Offline") return new AppError("offline");
-  if (kind === "SignedOut") return new AppError("signed_out");
-  if (kind === "Internal") return new AppError("internal");
-  if (kind === "Api" && typeof error.status === "number") {
-    const errors = Array.isArray(error.errors) ? error.errors.flatMap((item) => {
-      const detail = record(item);
-      return detail && typeof detail.code === "string"
-        ? [{ field: typeof detail.field === "string" ? detail.field : null, code: detail.code }]
-        : [];
-    }) : [];
-    return new AppError("api", error.status, errors);
-  }
-  return new AppError("internal");
+  return value instanceof AppError ? value : new AppError("internal");
+}
+
+function isEnvelope(value: unknown, response: Response): value is Record<string, unknown> {
+  const envelope = record(value);
+  if (!envelope || typeof envelope.log_id !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(envelope.log_id)) return false;
+  if (envelope.code !== response.status || envelope.status !== response.ok || typeof envelope.message !== "string") return false;
+  if (envelope.error !== undefined && (!Array.isArray(envelope.error) || envelope.error.some((item) => {
+    const detail = record(item);
+    return !detail || typeof detail.code !== "string" || typeof detail.message !== "string" || (detail.field !== undefined && typeof detail.field !== "string");
+  }))) return false;
+  return true;
 }
 
 async function request<T>(method: string, path: string, body?: unknown, unauthorizedIsSignedOut = true): Promise<T> {
@@ -71,14 +66,11 @@ async function request<T>(method: string, path: string, body?: unknown, unauthor
   } catch {
     throw new AppError("offline");
   }
+  if (!isEnvelope(value, response)) throw new AppError("offline");
   if (response.status === 401) throw new AppError(unauthorizedIsSignedOut ? "signed_out" : "api", 401, errorDetails(value));
   if (!response.ok) {
     if (response.status === 503) throw new AppError("offline", 503);
     throw new AppError("api", response.status, errorDetails(value));
-  }
-  const envelope = record(value);
-  if (envelope?.status !== true || typeof envelope.code !== "number" || typeof envelope.message !== "string") {
-    throw new AppError("offline");
   }
   return value as T;
 }

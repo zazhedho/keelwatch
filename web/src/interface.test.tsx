@@ -4,21 +4,20 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { focusManager } from "@tanstack/react-query";
 
 import { App } from "./App";
-import { apiError, clearFetch, envelope, machine, machineId, monitor, monitorId, page, signedIn, signedOut, type Monitor, type Payload } from "./testing";
+import { apiError, clearFetch, envelope, machine, machineId, monitor, monitorId, page, signedIn, signedOut, type FetchInput, type Monitor, type Payload } from "./testing";
 
-type Handler = (path: string, args: Payload) => unknown;
+type Handler = (path: string, input: FetchInput) => unknown;
 const hours = (last: string, rest = "up") => [...Array<string>(23).fill(rest), last];
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const up = (overrides: Partial<Monitor> = {}) => monitor({ state: "up", down_since: null, last_checked_at: "2026-12-31T03:01:00Z", last_latency_ms: 85, ...overrides });
 
 function overview(monitors: Monitor[], extra: Handler = (path) => { throw new Error(`Unexpected path: ${path}`); }, permissions: string[] = []) {
-  signedIn((command, args) => {
-    if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-    const path = String(args.path);
+  signedIn((requestPath, input) => {
+    const path = String(requestPath);
     if (path.startsWith("/api/machines?")) return page([machine()]);
     if (path.startsWith("/api/monitors?")) return page(monitors);
     if (path === `/api/machines/${machineId}`) return envelope(machine());
-    return extra(path, args);
+    return extra(path, input);
   }, permissions);
 }
 
@@ -45,9 +44,9 @@ describe("languages", () => {
 
   it("keeps what was typed and translates the error when the language changes on the login page", async () => {
     const user = userEvent.setup();
-    signedOut((command) => {
-      if (command === "login") throw apiError(401, "invalid_credentials");
-      throw new Error(`Unexpected command: ${command}`);
+    signedOut((requestPath) => {
+      if (requestPath === "/api/auth/web/login") throw apiError(401, "invalid_credentials");
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -64,12 +63,12 @@ describe("languages", () => {
   it("saves a language chosen on the login page to the account once", async () => {
     const user = userEvent.setup();
     const saved: unknown[] = [];
-    signedOut((command, args) => {
-      if (command === "login") return null;
-      const path = String(args.path);
+    signedOut((requestPath, { method, body }) => {
+      if (requestPath === "/api/auth/web/login") return null;
+      const path = String(requestPath);
       if (path === "/api/auth/me") return envelope({ id: "1", name: "Rani", email: "rani@example.test", role: "user", permissions: [] });
       if (path === "/api/settings") {
-        if (args.method === "PUT") { saved.push(args.body); return envelope(args.body); }
+        if (method === "PUT") { saved.push(body); return envelope(body); }
         return envelope({ language: "en" });
       }
       return page([]);
@@ -83,11 +82,11 @@ describe("languages", () => {
     expect(saved).toEqual([{ language: "id" }]);
   });
 
-  const signInServer = (account: { language: string }, put: (language: string) => unknown) => signedOut((command, args) => {
-    if (command === "login") return null;
-    const path = String(args.path);
+  const signInServer = (account: { language: string }, put: (language: string) => unknown) => signedOut((requestPath, { method, body }) => {
+    if (requestPath === "/api/auth/web/login") return null;
+    const path = String(requestPath);
     if (path === "/api/auth/me") return envelope({ id: "1", name: "Rani", email: "rani@example.test", role: "user", permissions: [] });
-    if (path === "/api/settings") return args.method === "PUT" ? put((args.body as { language: string }).language) : envelope(account);
+    if (path === "/api/settings") return method === "PUT" ? put((body as { language: string }).language) : envelope(account);
     return path.startsWith("/api/auth/sessions") ? envelope([]) : page([]);
   });
   const signIn = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -142,7 +141,7 @@ describe("languages", () => {
     const user = userEvent.setup();
     let fail = true;
     overview([], (path, args) => {
-      if (path === "/api/settings" && args.method === "PUT") { if (fail) throw { kind: "Offline" }; return envelope(args.body); }
+      if (path === "/api/settings" && args.method === "PUT") { if (fail) throw new TypeError("network"); return envelope(args.body); }
       if (path === "/api/settings") return envelope({ language: "en" });
       return envelope([]);
     });
@@ -180,10 +179,9 @@ describe("overview", () => {
 
   it("does not look healthy when the data can no longer be refreshed", async () => {
     let offline = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (offline) throw { kind: "Offline" };
-      return String(args.path).startsWith("/api/machines?") ? page([machine()]) : page([up()]);
+    signedIn((requestPath, { method, body }) => {
+      if (offline) throw new TypeError("network");
+      return String(requestPath).startsWith("/api/machines?") ? page([machine()]) : page([up()]);
     });
     render(<App />);
     expect(await screen.findByRole("heading", { name: "All services are up" })).toBeTruthy();
@@ -196,9 +194,9 @@ describe("overview", () => {
 
   it.each(["/api/machines/", "/api/monitors?"])("turns a healthy server page neutral when %s can no longer be read", async (broken) => {
     let offline = false;
-    signedIn((_command, args) => {
-      const path = String(args.path);
-      if (offline && path.startsWith(broken)) throw { kind: "Offline" };
+    signedIn((_requestPath, { method, body }) => {
+      const path = String(_requestPath);
+      if (offline && path.startsWith(broken)) throw new TypeError("network");
       if (path.startsWith("/api/machines?")) return page([machine()]);
       return path.startsWith("/api/monitors?") ? page([up(), up({ id: "off", name: "Off", paused: true })]) : envelope(machine());
     });

@@ -91,25 +91,18 @@ export const envelope = <T,>(data: T, code = 200) => ({
   message: "success",
   ...(data === undefined ? {} : { data }),
 });
-export const apiError = (status: number, code: string, field: string | null = null) => ({
-  kind: "Api",
-  status,
-  errors: [{ field, code, message: "server text must stay hidden" }],
-});
+export const apiError = (status: number, code: string, field: string | null = null) => new Response(JSON.stringify({
+  log_id: logId,
+  code: status,
+  status: false,
+  message: "failure",
+  error: [{ ...(field === null ? {} : { field }), code, message: "server text must stay hidden" }],
+}), { status, headers: { "content-type": "application/json" } });
 
-export type FetchInput = { method: string; body?: unknown };
+export type FetchInput = { method: string; body?: Payload };
 export type FetchHandler = (path: string, input: FetchInput) => unknown;
 const originalFetch = globalThis.fetch;
-
-function legacyCommand(path: string, method: string, body: unknown): [string, Payload] {
-  const requestBody = (body ?? {}) as Payload;
-  if (path === "/api/auth/web/login") return ["login", requestBody];
-  if (path === "/api/auth/logout") return ["logout", requestBody];
-  if (path === "/api/auth/password") return ["change_password", { currentPassword: requestBody.current_password, newPassword: requestBody.new_password }];
-  if (path === "/api/auth/password/forgot") return ["forgot_password", requestBody];
-  if (path === "/api/users" && method === "POST") return ["invite_user", { name: requestBody.name, email: requestBody.email }];
-  return ["api_request", { method, path, ...(body === undefined ? {} : { body }) }];
-}
+let unexpectedRequest: Error | undefined;
 
 function response(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -117,52 +110,58 @@ function response(value: unknown, status = 200): Response {
 
 export function installFetch(handler: FetchHandler) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = typeof input === "string" ? input : input instanceof URL ? input.pathname : new URL(input.url).pathname;
+    const path = typeof input === "string" ? input : input instanceof URL ? `${input.pathname}${input.search}` : `${new URL(input.url).pathname}${new URL(input.url).search}`;
     const method = init?.method ?? "GET";
     let body: unknown;
     try { body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body; } catch { body = init?.body; }
+    let result: unknown;
     try {
-      const result = await handler(path, { method, ...(body === undefined ? {} : { body }) });
-      if (result instanceof Response) return result;
-      return response(result);
+      result = await handler(path, { method, ...(body === undefined ? {} : { body: body as Payload }) });
     } catch (error) {
-      const failure = error as { kind?: string; status?: number; errors?: unknown[] };
-      if (failure?.kind === "Api" && typeof failure.status === "number") return response({ error: failure.errors ?? [] }, failure.status);
-      if (failure?.kind === "SignedOut") return response({ error: [] }, 401);
+      if (error instanceof Response) return error;
+      if (error instanceof Error && error.message.startsWith("Unexpected ")) unexpectedRequest = error;
       throw error;
     }
+    if (result instanceof Response) return result;
+    const value = result == null ? envelope(undefined) : result;
+    const status = typeof value === "object" && value !== null ? (value as Record<string, unknown>).code : undefined;
+    return response(value, typeof status === "number" ? status : 200);
   }) as typeof fetch;
 }
 
 export function clearFetch() {
   globalThis.fetch = originalFetch;
+  const failure = unexpectedRequest;
+  unexpectedRequest = undefined;
+  if (failure) throw failure;
 }
 
-export function installIPC(handler: (command: string, args: Payload) => unknown, sessionProbe = true) {
-  installFetch((path, { method, body }) => {
-    if (sessionProbe && path === "/api/auth/me") {
-      const state = handler("session_state", {});
-      if (state === "signed_out") throw { kind: "SignedOut" };
+export function signedOut(handler: FetchHandler) {
+  let authenticated = false;
+  installFetch(async (path, input) => {
+    if (path === "/api/auth/me" && !authenticated) return apiError(401, "unauthorized");
+    let result: unknown;
+    try { result = await handler(path, input); } catch (error) {
+      if (authenticated && error instanceof Error && (error.message === `Unexpected path: ${path}` || error.message === `Unexpected request: ${input.method} ${path}`)) {
+        if (path === "/api/settings") return envelope({ language: localStorage.getItem("keelwatch.language") ?? "en" });
+        if (path === "/api/auth/sessions") return envelope([]);
+      }
+      throw error;
     }
-    const [command, args] = legacyCommand(path, method, body);
-    const result = handler(command, args);
-    return result == null && command !== "api_request" ? envelope(undefined) : result;
+    if (path === "/api/auth/web/login" && !(result instanceof Response && !result.ok)) authenticated = true;
+    return result;
   });
 }
 
-export function signedOut(handler: (command: string, args: Payload) => unknown) {
-  let authenticated = false;
-  installIPC((command, args) => {
-    if (command === "api_request" && args.path === "/api/auth/me" && !authenticated) throw { kind: "SignedOut" };
-    const result = handler(command, args);
-    if (command === "login" && result == null) authenticated = true;
-    return result;
-  }, false);
-}
-
-export function signedIn(handler: (command: string, args: Payload) => unknown, permissions: string[] = [], role = "user") {
-  installIPC((command, args) => {
-    if (command === "api_request" && args.path === "/api/auth/me") return envelope(profile([...permissions], role));
-    return handler(command, args);
-  }, false);
+export function signedIn(handler: FetchHandler, permissions: string[] = [], role = "user") {
+  installFetch(async (path, input) => {
+    if (path === "/api/auth/me") return envelope(profile([...permissions], role));
+    try { return await handler(path, input); } catch (error) {
+      if (error instanceof Error && (error.message === `Unexpected path: ${path}` || error.message === `Unexpected request: ${input.method} ${path}`)) {
+        if (path === "/api/settings") return envelope({ language: localStorage.getItem("keelwatch.language") ?? "en" });
+        if (path === "/api/auth/sessions") return envelope([]);
+      }
+      throw error;
+    }
+  });
 }

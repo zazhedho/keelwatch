@@ -6,7 +6,7 @@ import { App } from "./App";
 import { DataTimestamp } from "./components/DataTimestamp";
 import { AppError } from "./lib/api";
 import { LanguageProvider } from "./lib/i18n";
-import { apiError, clearFetch, envelope, installIPC, machine, machineId, monitor, monitorId, page, profile, serviceRows, signedIn, signedOut, type Monitor, type Payload } from "./testing";
+import { apiError, clearFetch, envelope, installFetch, machine, machineId, monitor, monitorId, page, profile, serviceRows, signedIn, signedOut, type Monitor, type Payload } from "./testing";
 
 // These tests read the Indonesian texts; interface.test.tsx covers English and switching.
 beforeEach(() => localStorage.setItem("keelwatch.language", "id"));
@@ -46,14 +46,13 @@ describe("desktop screens", () => {
   });
 
   it("distinguishes a checked pending service from a service awaiting its first check", async () => {
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (String(args.path).startsWith("/api/machines?")) return page([machine()]);
-      if (String(args.path).startsWith("/api/monitors?")) return page([
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([machine()]);
+      if (String(requestPath).startsWith("/api/monitors?")) return page([
         monitor({ id: "checked", name: "Checked", state: "pending" }),
         monitor({ id: "new", name: "New", state: "pending", last_checked_at: null }),
       ]);
-      throw new Error(`Unexpected path: ${String(args.path)}`);
+      throw new Error(`Unexpected path: ${String(requestPath)}`);
     });
     render(<App />);
     await screen.findByRole("button", { name: "Checked" });
@@ -69,9 +68,8 @@ describe("desktop screens", () => {
     const healthy = monitor({ ...up, id: "healthy", name: "Healthy", last_checked_at: "2020-01-01T23:55:00Z", last_latency_ms: 10 });
     const pending = monitor({ id: "pending", name: "Pending", state: "pending" });
     let outage = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
       if (path === `/api/machines/${machineId}`) return envelope(machine());
       if (path.startsWith("/api/monitors?")) return page([healthy, pending, stale, noResponse, ...(outage ? [monitor()] : [])]);
@@ -99,9 +97,9 @@ describe("desktop screens", () => {
 
   it("shows login errors in Indonesian and keeps the submitted address", async () => {
     const user = userEvent.setup();
-    signedOut((command) => {
-      if (command === "login") throw apiError(401, "invalid_credentials");
-      throw new Error(`Unexpected command: ${command}`);
+    signedOut((requestPath) => {
+      if (requestPath === "/api/auth/web/login") throw apiError(401, "invalid_credentials");
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -114,12 +112,12 @@ describe("desktop screens", () => {
 
   it.each([
     ["Too many requests asks the user to wait", apiError(429, "too_many_requests"), /Tunggu sebentar/],
-    ["Offline keeps the login page and says the server cannot be reached", { kind: "Offline" }, "Server tidak bisa dihubungi"],
+    ["Offline keeps the login page and says the server cannot be reached", new TypeError("network"), "Server tidak bisa dihubungi"],
   ])("%s", async (_title, failure, expected) => {
     const user = userEvent.setup();
-    signedOut((command) => {
-      if (command === "login") throw failure;
-      throw new Error(`Unexpected command: ${command}`);
+    signedOut((requestPath) => {
+      if (requestPath === "/api/auth/web/login") throw failure;
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -132,9 +130,9 @@ describe("desktop screens", () => {
   it("disables the login button while the command is pending", async () => {
     const user = userEvent.setup();
     let finishLogin: (() => void) | undefined;
-    signedOut((command) => {
-      if (command === "login") return new Promise<void>((resolve) => { finishLogin = resolve; });
-      throw new Error(`Unexpected command: ${command}`);
+    signedOut((requestPath) => {
+      if (requestPath === "/api/auth/web/login") return new Promise<void>((resolve) => { finishLogin = resolve; });
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -148,9 +146,9 @@ describe("desktop screens", () => {
     const user = userEvent.setup();
     let calls = 0;
     let finishLogin: (() => void) | undefined;
-    signedOut((command) => {
-      if (command === "login") { calls += 1; return new Promise<void>((resolve) => { finishLogin = resolve; }); }
-      throw new Error(`Unexpected command: ${command}`);
+    signedOut((requestPath) => {
+      if (requestPath === "/api/auth/web/login") { calls += 1; return new Promise<void>((resolve) => { finishLogin = resolve; }); }
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -165,12 +163,12 @@ describe("desktop screens", () => {
   it("opens the overview after a successful login", async () => {
     const user = userEvent.setup();
     let isSignedIn = false;
-    installIPC((command, args) => {
-      if (command === "session_state") return isSignedIn ? "signed_in" : "signed_out";
-      if (command === "login") { isSignedIn = true; return null; }
-      if (command === "api_request" && args.path === "/api/auth/me") return envelope(profile());
-      if (command === "api_request" && (String(args.path).startsWith("/api/machines?") || String(args.path).startsWith("/api/monitors?"))) return page([]);
-      throw new Error(`Unexpected command: ${command}`);
+    installFetch((path) => {
+      if (path === "/api/auth/me") return isSignedIn ? envelope(profile()) : apiError(401, "unauthorized");
+      if (path === "/api/auth/web/login") { isSignedIn = true; return envelope(undefined); }
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path.startsWith("/api/machines?") || path.startsWith("/api/monitors?")) return page([]);
+      throw new Error(`Unexpected path: ${path}`);
     });
     render(<App />);
     await user.type(await screen.findByLabelText("Email"), "rani@example.test");
@@ -180,17 +178,16 @@ describe("desktop screens", () => {
   });
 
   it("puts down services first and treats a new service as waiting for its first check", async () => {
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (args.path === "/api/machines?page=1&limit=100") return page([machine()]);
-      if (args.path === "/api/monitors?page=1&limit=100") {
+    signedIn((requestPath, { method, body }) => {
+      if (requestPath === "/api/machines?page=1&limit=100") return page([machine()]);
+      if (requestPath === "/api/monitors?page=1&limit=100") {
         return page([
           monitor({ id: "44444444-4444-4444-8444-444444444444", name: "Hidup", state: "up", down_since: null, last_latency_ms: 81, uptime_24h: 100 }),
           monitor({ id: "55555555-5555-4555-8555-555555555555", name: "Menunggu", state: "up", down_since: null, last_checked_at: null, last_latency_ms: null, uptime_24h: null }),
           monitor(),
         ]);
       }
-      throw new Error(`Unexpected path: ${String(args.path)}`);
+      throw new Error(`Unexpected path: ${String(requestPath)}`);
     });
     render(<App />);
     expect(await screen.findByRole("heading", { name: "API sedang mati" })).toBeTruthy();
@@ -208,9 +205,8 @@ describe("desktop screens", () => {
     const healthyMachine = { ...machine("33333333-3333-4333-8333-333333333333"), name: "Aman" };
     const outageMachine = { ...machine("44444444-4444-4444-8444-444444444444"), name: "Down" };
     const service = (id: string, serverId: string, name: string, state: "up" | "down") => monitor({ id, machine_id: serverId, name, state, last_checked_at: "2026-12-31T03:01:00Z", down_since: state === "down" ? "2026-12-31T03:00:00Z" : null });
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([healthyMachine, outageMachine]);
       if (path.startsWith("/api/monitors?") && !path.includes("machine_id")) return page([
         service("a1", healthyMachine.id, "Healthy", "up"), service("d1", outageMachine.id, "Zulu down", "down"), service("d2", outageMachine.id, "Able down", "down"),
@@ -241,7 +237,7 @@ describe("desktop screens", () => {
   });
 
   it("leaves out the service lines while the services of a removed server are still cached", async () => {
-    signedIn((_command, args) => String(args.path).startsWith("/api/machines?") ? page([]) : page([monitor(), monitor({ id: "other", paused: true })]));
+    signedIn((_requestPath) => String(_requestPath).startsWith("/api/machines?") ? page([]) : page([monitor(), monitor({ id: "other", paused: true })]));
     render(<App />);
     expect(await screen.findByText("Belum ada server")).toBeTruthy();
     expect(document.querySelectorAll(".page-heading p:not(.updated-at)")).toHaveLength(0);
@@ -249,11 +245,10 @@ describe("desktop screens", () => {
 
   it("keeps the old overview on Offline and labels its last update", async () => {
     let offline = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (String(args.path).startsWith("/api/machines?")) return page([machine()]);
-      if (String(args.path).startsWith("/api/monitors?")) return offline ? Promise.reject({ kind: "Offline" }) : page([monitor()]);
-      throw new Error(`Unexpected path: ${String(args.path)}`);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([machine()]);
+      if (String(requestPath).startsWith("/api/monitors?")) return offline ? Promise.reject(new TypeError("network")) : page([monitor()]);
+      throw new Error(`Unexpected path: ${String(requestPath)}`);
     });
     render(<App />);
     expect(await screen.findByText("API")).toBeTruthy();
@@ -264,10 +259,10 @@ describe("desktop screens", () => {
   });
 
   it("does not show a partial overview when one first-load list fails", async () => {
-    signedIn((command, args) => {
-      if (command === "api_request" && String(args.path).startsWith("/api/machines?")) return page([machine()]);
-      if (command === "api_request" && String(args.path).startsWith("/api/monitors?")) throw { kind: "Offline" };
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([machine()]);
+      if (String(requestPath).startsWith("/api/monitors?")) throw new TypeError("network");
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     expect(await screen.findByRole("button", { name: "Coba lagi" })).toBeTruthy();
@@ -278,11 +273,10 @@ describe("desktop screens", () => {
 
   it("labels any failed refresh that leaves cached data on screen", async () => {
     let fail = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (String(args.path).startsWith("/api/machines?")) return page([machine()]);
-      if (String(args.path).startsWith("/api/monitors?")) return fail ? Promise.reject({ kind: "Offline" }) : page([monitor()]);
-      throw new Error(`Unexpected path: ${String(args.path)}`);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([machine()]);
+      if (String(requestPath).startsWith("/api/monitors?")) return fail ? Promise.reject(new TypeError("network")) : page([monitor()]);
+      throw new Error(`Unexpected path: ${String(requestPath)}`);
     });
     render(<App />);
     expect(await screen.findByText("API")).toBeTruthy();
@@ -294,9 +288,9 @@ describe("desktop screens", () => {
   });
 
   it("shows a retry screen on the first Offline load without signing out", async () => {
-    signedIn((command, args) => {
-      if (command === "api_request" && (String(args.path).startsWith("/api/machines?") || String(args.path).startsWith("/api/monitors?"))) return Promise.reject({ kind: "Offline" });
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if ((String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?"))) return Promise.reject(new TypeError("network"));
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     expect(await screen.findByText("Server tidak bisa dihubungi")).toBeTruthy();
@@ -306,12 +300,12 @@ describe("desktop screens", () => {
 
   it("keeps form values and links translated API errors to their fields", async () => {
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command === "api_request" && args.method === "POST" && args.path === "/api/machines") {
+    signedIn((requestPath, { method, body }) => {
+      if (method === "POST" && requestPath === "/api/machines") {
         throw apiError(400, "too_long", "name");
       }
-      if (command === "api_request" && args.method === "GET") return page([]);
-      throw new Error(`Unexpected command: ${command}`);
+      if (method === "GET") return page([]);
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Tambah server" }));
@@ -329,11 +323,11 @@ describe("desktop screens", () => {
   it("names a server and its service count before deletion", async () => {
     const user = userEvent.setup();
     const record = { ...machine(), monitors: { up: 1, down: 1, pending: 0, paused: 1 } };
-    signedIn((command, args) => {
-      if (command === "api_request" && String(args.path).startsWith("/api/machines?")) return page([record]);
-      if (command === "api_request" && String(args.path).startsWith("/api/monitors?")) return page([monitor(), monitor({ id: "66666666-6666-4666-8666-666666666666", name: "Lain" })]);
-      if (command === "api_request" && args.path === `/api/machines/${machineId}`) return envelope(record);
-      throw new Error(`Unexpected request: ${String(args.method)} ${String(args.path)}`);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([record]);
+      if (String(requestPath).startsWith("/api/monitors?")) return page([monitor(), monitor({ id: "66666666-6666-4666-8666-666666666666", name: "Lain" })]);
+      if (requestPath === `/api/machines/${machineId}`) return envelope(record);
+      throw new Error(`Unexpected request: ${String(method)} ${String(requestPath)}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
@@ -346,11 +340,10 @@ describe("desktop screens", () => {
     const user = userEvent.setup();
     const record = { ...machine(), monitors: { up: 2, down: 1, pending: 3, paused: 4 } };
     let failMachine = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (String(args.path).startsWith("/api/machines?")) return page([record]);
-      if (String(args.path).startsWith("/api/monitors?")) return page([monitor()]);
-      if (args.path === `/api/machines/${machineId}`) return failMachine ? Promise.reject({ kind: "Offline" }) : envelope(record);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([record]);
+      if (String(requestPath).startsWith("/api/monitors?")) return page([monitor()]);
+      if (requestPath === `/api/machines/${machineId}`) return failMachine ? Promise.reject(new TypeError("network")) : envelope(record);
       return envelope(undefined);
     });
     render(<App />);
@@ -371,16 +364,15 @@ describe("desktop screens", () => {
   it("returns to the overview when a server detail or delete reply is 404", async () => {
     const user = userEvent.setup();
     let missing = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
       if (path.startsWith("/api/monitors?")) return page([monitor()]);
-      if (path === `/api/machines/${machineId}` && args.method === "GET") {
+      if (path === `/api/machines/${machineId}` && method === "GET") {
         if (missing) throw apiError(404, "not_found");
         return envelope(machine());
       }
-      if (path === `/api/machines/${machineId}` && args.method === "DELETE") throw apiError(404, "not_found");
+      if (path === `/api/machines/${machineId}` && method === "DELETE") throw apiError(404, "not_found");
       return envelope(undefined);
     });
     render(<App />);
@@ -401,15 +393,14 @@ describe("desktop screens", () => {
     const user = userEvent.setup();
     let missing = false;
     let deleteMissing = false;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
       if (path.startsWith("/api/monitors?") && !path.includes("machine_id")) return page([monitor()]);
       if (path.includes("machine_id=")) return page([monitor()]);
       if (path === `/api/machines/${machineId}`) return envelope(machine());
-      if (path === `/api/monitors/${monitorId}` && args.method === "DELETE" && deleteMissing) throw apiError(404, "not_found");
-      if (path === `/api/monitors/${monitorId}` && args.method === "GET") {
+      if (path === `/api/monitors/${monitorId}` && method === "DELETE" && deleteMissing) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}` && method === "GET") {
         if (missing) throw apiError(404, "not_found");
         return envelope({ ...monitor(), uptime: { day: 98, week: 98, month: 98 } });
       }
@@ -434,13 +425,13 @@ describe("desktop screens", () => {
   it("shows uncertain checks without a fake reason and the length of ended incidents", async () => {
     const user = userEvent.setup();
     const incident = { id: "99999999-9999-4999-8999-999999999999", started_at: "2026-12-31T03:00:00Z", ended_at: "2026-12-31T03:05:00Z", error_kind: "status", status_code: 500 };
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
-      if (path.startsWith("/api/monitors?") && args.method === "GET") return page([monitor()]);
+      if (path.startsWith("/api/monitors?") && method === "GET") return page([monitor()]);
       if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 98.21, week: 98.2, month: 98.2 } });
       if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
       if (path === `/api/monitors/${monitorId}/checks?page=1&limit=20`) return page([
         { checked_at: "2026-12-31T03:04:00Z", outcome: "unknown", status_code: null, latency_ms: null, error_kind: null },
         { checked_at: "2026-12-31T03:03:00Z", outcome: "up", status_code: 200, latency_ms: 8, error_kind: null },
@@ -468,13 +459,13 @@ describe("desktop screens", () => {
     const olderCheck = { ...overlapCheck, checked_at: "2026-12-31T02:58:00Z", latency_ms: 6 };
     let pageTwoCalls = 0;
     let finishPageTwo: ((value: unknown) => void) | undefined;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
-      if (path.startsWith("/api/monitors?") && args.method === "GET") return page([monitor()]);
+      if (path.startsWith("/api/monitors?") && method === "GET") return page([monitor()]);
       if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
       if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
       if (path === `/api/monitors/${monitorId}/checks?page=1&limit=20`) return page([{ ...overlapCheck, checked_at: "2026-12-31T03:00:00Z" }, overlapCheck], 1, true, 20);
       if (path === `/api/monitors/${monitorId}/checks?page=2&limit=20`) {
         pageTwoCalls += 1;
@@ -508,10 +499,10 @@ describe("desktop screens", () => {
   });
 
   it("routes superadmins with empty permissions to the user list", async () => {
-    signedIn((command, args) => {
-      if (command === "api_request" && args.path === "/api/users?page=1&limit=100") return page([]);
-      if (command === "api_request" && (String(args.path).startsWith("/api/machines?") || String(args.path).startsWith("/api/monitors?"))) return page([]);
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if (requestPath === "/api/users?page=1&limit=100") return page([]);
+      if ((String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?"))) return page([]);
+      throw new Error(`Unexpected path: ${requestPath}`);
     }, [], "superadmin");
     render(<App />);
     const user = userEvent.setup();
@@ -523,9 +514,10 @@ describe("desktop screens", () => {
 
   it("shows password rules beside the new password field", async () => {
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command === "api_request" && args.path === "/api/auth/sessions") return envelope([]);
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if (requestPath === "/api/auth/sessions") return envelope([]);
+      if (String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?")) return page([]);
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
@@ -539,9 +531,9 @@ describe("desktop screens", () => {
 
   it("keeps dialog cancellation available after idle and restores focus to its opener", async () => {
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command === "api_request" && (String(args.path).startsWith("/api/machines?") || String(args.path).startsWith("/api/monitors?"))) return page([]);
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if ((String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?"))) return page([]);
+      throw new Error(`Unexpected path: ${requestPath}`);
     });
     render(<App />);
     const opener = await screen.findByRole("button", { name: "Tambah server" });
@@ -555,16 +547,15 @@ describe("desktop screens", () => {
     const user = userEvent.setup();
     let createCalls = 0;
     let finishCreate: ((value: unknown) => void) | undefined;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (String(args.path).startsWith("/api/machines?")) return page([]);
-      if (String(args.path).startsWith("/api/monitors?")) return page([]);
-      if (args.method === "POST" && args.path === "/api/machines") {
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?")) return page([]);
+      if (String(requestPath).startsWith("/api/monitors?")) return page([]);
+      if (method === "POST" && requestPath === "/api/machines") {
         createCalls += 1;
         return new Promise((resolve) => { finishCreate = resolve; });
       }
-      if (args.path === `/api/machines/${machineId}`) return envelope({ ...machine(), name: "VPS Baru" });
-      throw new Error(`Unexpected request: ${String(args.method)} ${String(args.path)}`);
+      if (requestPath === `/api/machines/${machineId}`) return envelope({ ...machine(), name: "VPS Baru" });
+      throw new Error(`Unexpected request: ${String(method)} ${String(requestPath)}`);
     });
     render(<App />);
     const opener = await screen.findByRole("button", { name: "Tambah server" });
@@ -585,14 +576,16 @@ describe("desktop screens", () => {
   it("validates expected status as an integer from 100 through 599", async () => {
     const user = userEvent.setup();
     let createCalls = 0;
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
-      if (path.startsWith("/api/monitors?") && args.method === "GET") return page([]);
+      if (path.startsWith("/api/monitors?") && method === "GET") return page([]);
       if (path === `/api/machines/${machineId}`) return envelope(machine());
-      if (args.method === "POST" && path === "/api/monitors") { createCalls += 1; return envelope(monitor(), 201); }
-      throw new Error(`Unexpected request: ${command} ${String(args.path)}`);
+      if (method === "POST" && path === "/api/monitors") { createCalls += 1; return envelope(monitor(), 201); }
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: null, week: null, month: null } });
+      if (path.startsWith(`/api/monitors/${monitorId}/checks?`) || path.startsWith(`/api/monitors/${monitorId}/incidents?`)) return page([]);
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      throw new Error(`Unexpected request: ${method} ${String(requestPath)}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
@@ -629,35 +622,35 @@ describe("desktop screens", () => {
     let checkReads = 0;
     let incidentReads = 0;
     const detail = () => envelope({ ...currentMonitor, uptime: { day: null, week: null, month: null } });
-    signedIn((command, args) => {
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
-      if (path.startsWith("/api/monitors?") && args.method === "GET") return page([]);
-      if (path === `/api/machines/${machineId}` && args.method === "GET") return envelope(machine());
-      if (path === "/api/monitors" && args.method === "POST") {
-        createdBody = args.body as Payload;
+      if (path.startsWith("/api/monitors?") && method === "GET") return page([]);
+      if (path === `/api/machines/${machineId}` && method === "GET") return envelope(machine());
+      if (path === "/api/monitors" && method === "POST") {
+        createdBody = body as Payload;
         currentMonitor = monitor({ name: String(createdBody.name), url: String(createdBody.url), machine_id: String(createdBody.machine_id), state: "pending", down_since: null, last_checked_at: null, last_latency_ms: null, uptime_24h: null });
         return envelope(currentMonitor, 201);
       }
-      if (path === `/api/monitors/${monitorId}` && args.method === "GET") return detail();
-      if (path === `/api/monitors/${monitorId}` && args.method === "PUT") {
-        currentMonitor = { ...currentMonitor, ...(args.body as Partial<Monitor>) };
+      if (path === `/api/monitors/${monitorId}` && method === "GET") return detail();
+      if (path === `/api/monitors/${monitorId}` && method === "PUT") {
+        currentMonitor = { ...currentMonitor, ...(body as Partial<Monitor>) };
         return envelope(currentMonitor);
       }
-      if (path === `/api/monitors/${monitorId}/pause` && args.method === "POST") {
+      if (path === `/api/monitors/${monitorId}/pause` && method === "POST") {
         currentMonitor = { ...currentMonitor, paused: true };
         return envelope(currentMonitor);
       }
-      if (path === `/api/monitors/${monitorId}/resume` && args.method === "POST") {
+      if (path === `/api/monitors/${monitorId}/resume` && method === "POST") {
         currentMonitor = { ...currentMonitor, paused: false };
         return envelope(currentMonitor);
       }
       if (path === `/api/monitors/${monitorId}/checks?page=1&limit=20`) { checkReads += 1; return page([{ checked_at: "2026-12-31T03:00:00Z", outcome: "down", status_code: 500, latency_ms: 8, error_kind: "status" }], 1, true, 20); }
       if (path === `/api/monitors/${monitorId}/checks?page=2&limit=20`) return page([{ checked_at: "2026-12-31T02:59:00Z", outcome: "up", status_code: 200, latency_ms: 7, error_kind: null }], 2, false, 20);
       if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) { incidentReads += 1; return page([], 1, false, 20); }
-      if (args.method === "DELETE" && path === `/api/monitors/${monitorId}`) return envelope(undefined);
-      throw new Error(`Unexpected request: ${String(args.method)} ${path}`);
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (method === "DELETE" && path === `/api/monitors/${monitorId}`) return envelope(undefined);
+      throw new Error(`Unexpected request: ${String(method)} ${path}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "VPS Utama" }));
@@ -699,11 +692,12 @@ describe("desktop screens", () => {
 
   it("offers invitation resend after success", async () => {
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command === "api_request" && args.path === "/api/users?page=1&limit=100") return page([]);
-      if (command === "invite_user") return null;
-      if (command === "forgot_password") return null;
-      throw new Error(`Unexpected command: ${command}`);
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?")) return page([]);
+      if (requestPath === "/api/users?page=1&limit=100") return page([]);
+      if (requestPath === "/api/users" && method === "POST") return null;
+      if (requestPath === "/api/auth/password/forgot") return null;
+      throw new Error(`Unexpected path: ${requestPath}`);
     }, ["users:list", "users:create"]);
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
@@ -723,20 +717,21 @@ describe("desktop screens", () => {
     let resendCalls = 0;
     let userListCalls = 0;
     const resendEmails: string[] = [];
-    signedIn((command, args) => {
-      if (command === "api_request" && String(args.path).startsWith("/api/users?")) { userListCalls += 1; return page([]); }
-      if (command === "invite_user") {
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?")) return page([]);
+      if (String(requestPath).startsWith("/api/users?")) { userListCalls += 1; return page([]); }
+      if (requestPath === "/api/users" && method === "POST") {
         inviteCalls += 1;
-        expect(args).toMatchObject({ name: "Bima", email: "bima@example.test" });
+        expect(body).toMatchObject({ name: "Bima", email: "bima@example.test" });
         throw apiError(502, "invite_mail_failed");
       }
-      if (command === "forgot_password") {
+      if (requestPath === "/api/auth/password/forgot") {
         resendCalls += 1;
-        resendEmails.push(String(args.email));
+        resendEmails.push(String(body?.email));
         if (resendCalls === 1) throw apiError(429, "too_many_requests");
         return null;
       }
-      throw new Error(`Unexpected command: ${command}`);
+      throw new Error(`Unexpected path: ${requestPath}`);
     }, ["users:list", "users:create"]);
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
@@ -775,26 +770,26 @@ describe("desktop screens", () => {
     const oldSession = { ...currentSession, id: "88888888-8888-4888-8888-888888888888", user_agent: "Other device", current: false };
     let remaining = [currentSession, oldSession];
     const calls: string[] = [];
-    signedIn((command, args) => {
-      if (command === "logout") { calls.push("logout"); return null; }
-      if (command === "change_password") {
+    signedIn((requestPath, { method, body }) => {
+      if (String(requestPath).startsWith("/api/machines?") || String(requestPath).startsWith("/api/monitors?")) return page([]);
+      if (requestPath === "/api/auth/logout") { calls.push("logout"); return null; }
+      if (requestPath === "/api/auth/password") {
         calls.push("change_password");
-        expect(args).toMatchObject({ currentPassword: "OldPass#9", newPassword: "NewPass#8" });
+        expect(body).toMatchObject({ current_password: "OldPass#9", new_password: "NewPass#8" });
         return null;
       }
-      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
-      if (args.path === "/api/auth/sessions" && args.method === "GET") return envelope(remaining);
-      if (args.path === "/api/auth/sessions" && args.method === "DELETE") {
+      if (requestPath === "/api/auth/sessions" && method === "GET") return envelope(remaining);
+      if (requestPath === "/api/auth/sessions" && method === "DELETE") {
         calls.push("end_others");
         remaining = [currentSession];
         return envelope(undefined);
       }
-      if (args.path === `/api/auth/sessions/${oldSession.id}` && args.method === "DELETE") {
+      if (requestPath === `/api/auth/sessions/${oldSession.id}` && method === "DELETE") {
         calls.push("end_one");
         remaining = [currentSession, { ...oldSession, id: "99999999-9999-4999-8999-999999999999", user_agent: "Third device" }];
         return envelope(undefined);
       }
-      throw new Error(`Unexpected request: ${String(args.method)} ${String(args.path)}`);
+      throw new Error(`Unexpected request: ${String(method)} ${String(requestPath)}`);
     });
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
@@ -817,21 +812,20 @@ describe("desktop screens", () => {
     const user = userEvent.setup();
     let signedOutNow = false;
     let newAccount = false;
-    installIPC((command, args) => {
-      if (command === "session_state") return signedOutNow ? "signed_out" : "signed_in";
-      if (command === "api_request" && args.path === "/api/auth/me") return envelope({ ...profile(), name: newAccount ? "Bima" : "Rani" });
-      if (command === "api_request" && String(args.path).startsWith("/api/machines?")) return page(newAccount ? [{ ...machine("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), name: "Server Bima" }] : [machine()]);
-      if (command === "api_request" && String(args.path).startsWith("/api/monitors?")) {
+    installFetch((path) => {
+      if (path === "/api/auth/me") return envelope({ ...profile(), name: newAccount ? "Bima" : "Rani" });
+      if (path.startsWith("/api/machines?")) return page(newAccount ? [{ ...machine("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), name: "Server Bima" }] : [machine()]);
+      if (path.startsWith("/api/monitors?")) {
         return page(newAccount ? [monitor({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", machine_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Layanan Bima", state: "up" })] : [monitor()]);
       }
-      if (command === "api_request" && args.path === `/api/machines/${machineId}`) {
+      if (path === `/api/machines/${machineId}`) {
         if (!signedOutNow) return envelope(machine());
-        throw { kind: "SignedOut" };
+        return apiError(401, "unauthorized");
       }
-      if (command === "login") {
+      if (path === "/api/auth/web/login") {
         signedOutNow = false;
         newAccount = true;
-        return null;
+        return envelope(undefined);
       }
       return page([]);
     });
@@ -858,11 +852,11 @@ describe("failed lists", () => {
   ] as const)("keeps the settings page after an offline sign-out in %s", async (language, expected) => {
     localStorage.setItem("keelwatch.language", language);
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command === "logout") throw { kind: "Offline" };
-      if (command === "api_request" && args.path === "/api/settings") return envelope({ language });
-      if (command === "api_request" && args.path === "/api/auth/sessions") return page([]);
-      if (command === "api_request" && String(args.path).startsWith("/api/machines?")) return page([]);
+    signedIn((requestPath, { method, body }) => {
+      if (requestPath === "/api/auth/logout") throw new TypeError("network");
+      if (requestPath === "/api/settings") return envelope({ language });
+      if (requestPath === "/api/auth/sessions") return page([]);
+      if (String(requestPath).startsWith("/api/machines?")) return page([]);
       return page([]);
     });
     render(<App />);
@@ -874,9 +868,8 @@ describe("failed lists", () => {
 
   it("does not claim that a server or service has no data when loading it failed", async () => {
     const user = userEvent.setup();
-    signedIn((command, args) => {
-      if (command !== "api_request") return undefined;
-      const path = String(args.path);
+    signedIn((requestPath, { method, body }) => {
+      const path = String(requestPath);
       if (path.startsWith("/api/machines?")) return page([machine()]);
       if (path === `/api/machines/${machineId}`) return envelope(machine());
       if (path.startsWith("/api/monitors?machine_id=")) return Promise.reject(apiError(500, "internal_server_error"));
