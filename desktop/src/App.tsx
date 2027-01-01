@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AppShell, type Page } from "./components/AppShell";
@@ -10,8 +10,8 @@ import { Monitor, MonitorFormDialog } from "./pages/Monitor";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
 import { api, AppError } from "./lib/api";
-import { isLanguage, LanguageProvider, useText, type Language, type Text } from "./lib/i18n";
-import { createQueryClient, getData, sendData, SessionGate } from "./lib/queries";
+import { isLanguage, LanguageProvider, pickedLanguage, useText, type Text } from "./lib/i18n";
+import { createQueryClient, getData, languageSave, SessionGate } from "./lib/queries";
 import type { Machine as MachineRecord, Monitor as MonitorRecord, Profile, Settings as SettingsRecord } from "./lib/types";
 
 export function App() {
@@ -22,7 +22,6 @@ export function App() {
 
 function AppContent({ gate }: { gate: SessionGate }) {
   const { t, setLanguage } = useText();
-  const [loginLanguage, setLoginLanguage] = useState<Language | null>(null);
   const queryClient = useQueryClient();
   const [forcedOut, setForcedOut] = useState(false);
   const [signedInAfterLogin, setSignedInAfterLogin] = useState(false);
@@ -40,7 +39,7 @@ function AppContent({ gate }: { gate: SessionGate }) {
       queryClient.clear();
       setSignedInAfterLogin(false);
       setForcedOut(true);
-      setLoginLanguage(null);
+      pickedLanguage.clear();
     });
   }, [gate, queryClient]);
 
@@ -56,29 +55,28 @@ function AppContent({ gate }: { gate: SessionGate }) {
     return <main className="startup error-page"><h1 tabIndex={-1}>{t.startup.unreadable}</h1><button className="button" type="button" onClick={() => void session.refetch()}>{t.common.retry}</button><button className="text-button" type="button" onClick={() => setSessionRecoveryOpen(true)}>{t.login.submit}</button></main>;
   }
   if (forcedOut || (!signedInAfterLogin && (session.data === "signed_out" || (session.error && !session.data)))) {
-    return <Login gate={gate} onAuthenticated={authenticated} onLanguage={(language) => { setLanguage(language); setLoginLanguage(language); }} startupOffline={!!session.error && session.error instanceof Error && "kind" in session.error && session.error.kind === "offline"} />;
+    return <Login gate={gate} onAuthenticated={authenticated} onLanguage={(language) => { setLanguage(language); pickedLanguage.set(language); }} startupOffline={!!session.error && session.error instanceof Error && "kind" in session.error && session.error.kind === "offline"} />;
   }
   if (!signedInAfterLogin && (session.isPending || session.data !== "signed_in")) return <main className="startup"><p>{t.startup.session}</p></main>;
-  return <AuthenticatedApp gate={gate} loginLanguage={loginLanguage} />;
+  return <AuthenticatedApp gate={gate} />;
 }
 
-function AuthenticatedApp({ gate, loginLanguage }: { gate: SessionGate; loginLanguage: Language | null }) {
+function AuthenticatedApp({ gate }: { gate: SessionGate }) {
   const { t, setLanguage } = useText();
-  // A language picked on the login page is saved to the account instead of being replaced by it.
-  const unsavedLanguage = useRef(loginLanguage);
+  const queryClient = useQueryClient();
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: async () => {
-      if (!unsavedLanguage.current) return getData<SettingsRecord>(gate, "/api/settings");
-      const saved = await sendData<SettingsRecord>(gate, "PUT", "/api/settings", { language: unsavedLanguage.current });
-      unsavedLanguage.current = null;
+      const picked = pickedLanguage.get();
+      if (!picked) return getData<SettingsRecord>(gate, "/api/settings");
+      const saved = await queryClient.getMutationCache().build(queryClient, languageSave(gate)).execute(picked);
+      pickedLanguage.clear();
       return saved;
     },
   });
   useEffect(() => {
     if (isLanguage(settings.data?.language)) setLanguage(settings.data.language);
   }, [settings.data?.language, setLanguage]);
-  const queryClient = useQueryClient();
   const profile = useQuery({ queryKey: ["profile"], queryFn: () => getData<Profile>(gate, "/api/auth/me") });
   const [page, setPage] = useState<Page>({ name: "overview" });
   const [addingMachine, setAddingMachine] = useState(false);

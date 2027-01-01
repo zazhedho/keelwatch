@@ -7,19 +7,22 @@ import { Field } from "../components/Field";
 import { LanguageSwitch } from "../components/LanguageSwitch";
 import { FormNotice, Notice } from "../components/Notice";
 import { api, fieldError, formError } from "../lib/api";
-import { useText, type Language } from "../lib/i18n";
-import { getData, sendData, SessionGate } from "../lib/queries";
-import type { Profile, Session, Settings } from "../lib/types";
+import { pickedLanguage, useText } from "../lib/i18n";
+import { getData, languageSave, SessionGate } from "../lib/queries";
+import type { Profile, Session } from "../lib/types";
 
 export function Account({ gate, profile }: { gate: SessionGate; profile: Profile }) {
-  const { t, format } = useText();
+  const { t, format, language: current } = useText();
   const queryClient = useQueryClient();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: () => getData<Session[]>(gate, "/api/auth/sessions") });
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordChanged, setPasswordChanged] = useState(false);
   const saveLanguage = useMutation({
-    mutationFn: (language: Language) => sendData<Settings>(gate, "PUT", "/api/settings", { language }),
-    onMutate: () => queryClient.cancelQueries({ queryKey: ["settings"] }),
+    ...languageSave(gate),
+    onMutate: () => {
+      pickedLanguage.clear();
+      return queryClient.cancelQueries({ queryKey: ["settings"] });
+    },
     onSuccess: (settings) => queryClient.setQueryData(["settings"], settings),
   });
   const signOut = useMutation({
@@ -46,7 +49,7 @@ export function Account({ gate, profile }: { gate: SessionGate; profile: Profile
     {signOut.error && <Notice>{formError(t, signOut.error) ?? t.settings.signOutFailed}</Notice>}
     <div className="setting-row">
       <div><h2>{t.language.label}</h2><p>{t.language.hint}</p></div>
-      <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => saveLanguage.mutate(language)} />
+      <LanguageSwitch disabled={saveLanguage.isPending} onChange={(language) => { if (language !== current) saveLanguage.mutate(language); }} />
     </div>
     {saveLanguage.error && <Notice>{formError(t, saveLanguage.error) ?? t.language.failed}</Notice>}
     <div className="setting-row">

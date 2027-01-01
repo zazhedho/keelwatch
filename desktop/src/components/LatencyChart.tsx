@@ -34,7 +34,7 @@ export function LatencyChart({ latency }: { latency: Latency }) {
   const point = selected === null ? undefined : points[selected];
 
   return <>
-    <p className="chart-summary">{selected !== null ? describe(selected) : values.length ? t.chart.summary(Math.round(values.reduce((sum, value) => sum + value, 0) / values.length), highest, hasDown) : t.chart.empty}</p>
+    <p className="chart-summary">{selected !== null ? describe(selected) : t.chart.summary(values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null, hasDown)}</p>
     <div className="chart">
       <div className="chart-plot">
         <svg viewBox={`0 0 ${points.length} ${height}`} preserveAspectRatio="none" aria-hidden="true">

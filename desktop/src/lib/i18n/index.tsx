@@ -9,6 +9,17 @@ export type Language = "en" | "id";
 
 const texts: Record<Language, Text> = { en, id };
 const storageKey = "keelwatch.language";
+const pickedKey = "keelwatch.language.picked";
+
+// A language picked on the login page, kept until it is saved to the account.
+export const pickedLanguage = {
+  get: () => {
+    const picked = localStorage.getItem(pickedKey);
+    return isLanguage(picked) ? picked : null;
+  },
+  set: (language: Language) => localStorage.setItem(pickedKey, language),
+  clear: () => localStorage.removeItem(pickedKey),
+};
 
 export const isLanguage = (value: unknown): value is Language => value === "en" || value === "id";
 

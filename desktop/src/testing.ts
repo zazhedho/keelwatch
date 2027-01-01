@@ -112,7 +112,7 @@ export function signedOut(handler: (command: string, args: Payload) => unknown) 
 export function signedIn(handler: (command: string, args: Payload) => unknown, permissions: string[] = [], role = "user") {
   installIPC((command, args) => {
     if (command === "session_state") return "signed_in";
-    if (command === "api_request" && args.path === "/api/auth/me") return envelope(profile(permissions, role));
+    if (command === "api_request" && args.path === "/api/auth/me") return envelope(profile([...permissions], role));
     return handler(command, args);
   });
 }

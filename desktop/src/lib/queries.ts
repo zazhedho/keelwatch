@@ -1,7 +1,8 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 
 import { AppError, api, toAppError } from "./api";
-import type { Envelope } from "./types";
+import type { Language } from "./i18n";
+import type { Envelope, Settings } from "./types";
 
 export class SessionGate {
   private generation = 0;
@@ -67,9 +68,11 @@ export async function getData<T>(gate: SessionGate, path: string): Promise<T> {
   return gate.run(async () => data(await api.request<T>("GET", path)));
 }
 
-export async function sendData<T>(gate: SessionGate, method: "POST" | "PUT", path: string, body?: unknown): Promise<T> {
-  return gate.run(async () => data(await api.request<T>(method, path, body)));
-}
+// The scope makes saves run one after another, so an older choice never replaces a newer one.
+export const languageSave = (gate: SessionGate) => ({
+  scope: { id: "language" },
+  mutationFn: (language: Language) => gate.run(async () => data(await api.request<Settings>("PUT", "/api/settings", { language }))),
+});
 
 export async function getAll<T>(gate: SessionGate, path: string): Promise<T[]> {
   const items: T[] = [];

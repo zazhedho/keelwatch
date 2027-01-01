@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { focusManager } from "@tanstack/react-query";
 import { clearMocks } from "@tauri-apps/api/mocks";
 
 import { App } from "./App";
@@ -83,6 +84,61 @@ describe("languages", () => {
     expect(saved).toEqual([{ language: "id" }]);
   });
 
+  const signInServer = (account: { language: string }, put: (language: string) => unknown) => signedOut((command, args) => {
+    if (command === "login") return null;
+    const path = String(args.path);
+    if (path === "/api/auth/me") return envelope({ id: "1", name: "Rani", email: "rani@example.test", role: "user", permissions: [] });
+    if (path === "/api/settings") return args.method === "PUT" ? put((args.body as { language: string }).language) : envelope(account);
+    return path.startsWith("/api/auth/sessions") ? envelope([]) : page([]);
+  });
+  const signIn = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.type(await screen.findByLabelText("Email"), "rani@example.test");
+    await user.type(screen.getByLabelText("Password"), "StrongPass#9");
+    await user.click(screen.getByRole("button", { name: "Masuk" }));
+  };
+
+  it("keeps a language picked on the login page when the app restarts before sign-in", async () => {
+    const user = userEvent.setup();
+    const account = { language: "en" };
+    signInServer(account, (language) => { account.language = language; return envelope({ language }); });
+    const view = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Indonesia" }));
+    view.unmount();
+    render(<App />);
+    await signIn(user);
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
+    await waitFor(() => expect(account.language).toBe("id"));
+  });
+
+  it("saves the language already shown on the login page when it is picked", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("keelwatch.language", "id");
+    const account = { language: "en" };
+    signInServer(account, (language) => { account.language = language; return envelope({ language }); });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Indonesia" }));
+    await signIn(user);
+    await waitFor(() => expect(account.language).toBe("id"));
+    expect(await screen.findByRole("heading", { name: "Belum ada server" })).toBeTruthy();
+  });
+
+  it("does not let a slow save from the login page replace a later choice", async () => {
+    const user = userEvent.setup();
+    const account = { language: "en" };
+    const release: (() => void)[] = [];
+    signInServer(account, (language) => language === "id"
+      ? new Promise((resolve) => release.push(() => { account.language = "id"; resolve(envelope({ language })); }))
+      : (account.language = language, envelope({ language })));
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Indonesia" }));
+    await signIn(user);
+    await user.click(await screen.findByRole("button", { name: "Pengaturan" }));
+    await user.click(await screen.findByRole("button", { name: "English" }));
+    await act(async () => release[0]?.());
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+    expect(account.language).toBe("en");
+  });
+
   it("changes the language in settings and keeps the old one when saving fails", async () => {
     const user = userEvent.setup();
     let fail = true;
@@ -127,6 +183,7 @@ describe("overview", () => {
 
   it.each([
     ["All services are up", [up()]],
+    ["All active services are up", [up(), up({ id: "off", paused: true })]],
     ["No services are down", [up(), monitor({ id: "new", state: "pending", last_checked_at: null, down_since: null })]],
     ["All services are paused", [up({ paused: true })]],
     ["No services yet", []],
@@ -159,12 +216,36 @@ describe("service page", () => {
     render(<App />);
     await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
     const chart = await screen.findByRole("region", { name: "Response time, last 24 hours" });
-    expect(within(chart).getByText("Average 200 ms, highest 300 ms. Shaded parts had failed checks.")).toBeTruthy();
+    expect(within(chart).getByText("Average 200 ms. Each point covers 15 minutes. Shaded parts had failed checks.")).toBeTruthy();
     const slider = within(chart).getByRole("slider");
     fireEvent.change(slider, { target: { value: "3" } });
     expect(slider.getAttribute("aria-valuetext")).toMatch(/: 300 ms$/);
     fireEvent.change(slider, { target: { value: "2" } });
     expect(slider.getAttribute("aria-valuetext")).toMatch(/: down$/);
+  });
+
+  it("says that checks failed when a day has no response times", async () => {
+    detail(() => envelope({ observed_at: "2027-01-02T00:00:00Z", points: points([null, null], [1]) }));
+    render(<App />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "API" }));
+    expect(await screen.findByText("No response times in the last 24 hours. Shaded parts had failed checks.")).toBeTruthy();
+  });
+
+  it("keeps the status code of every check and the end of an incident", async () => {
+    const user = userEvent.setup();
+    overview([up()], (path) => {
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...up(), uptime: { day: 98.4, week: null, month: 99.9 } });
+      if (path.endsWith("/latency")) throw apiError(404, "not_found");
+      if (path.includes("/incidents")) return page([{ id: "i", started_at: "2026-12-30T03:00:00Z", ended_at: "2026-12-30T04:10:00Z", error_kind: "timeout", status_code: 502 }], 1, false, 20);
+      return page([{ checked_at: "2026-12-31T03:00:00Z", outcome: "up", status_code: 204, latency_ms: 60, error_kind: null }], 1, false, 20);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "API" }));
+    const incidents = await screen.findByRole("region", { name: "Incidents" });
+    expect(await within(incidents).findByText("No answer in time. Answered with status 502")).toBeTruthy();
+    expect([...incidents.querySelectorAll("time")].map((time) => time.dateTime)).toEqual(["2026-12-30T03:00:00Z", "2026-12-30T04:10:00Z"]);
+    await user.click(screen.getByRole("button", { name: "See all check results" }));
+    expect(await screen.findByText("Answered with status 204")).toBeTruthy();
   });
 
   it("stays open without a chart when the server has no response-time route", async () => {
@@ -203,5 +284,25 @@ describe("settings", () => {
     expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe("page");
     expect(await screen.findByText("No users yet.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Invite user" })).toBeNull();
+  });
+
+  it("hides the user list and the invite dialog as soon as the permission is gone", async () => {
+    const user = userEvent.setup();
+    const permissions = ["users:list", "users:create"];
+    overview([], (path) => path.startsWith("/api/users?") ? page([{ id: "2", name: "Siti", email: "siti@example.test", role: { display_name: "User" }, created_at: "2026-12-31T03:00:00Z" }]) : envelope([]), permissions);
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Users" }));
+    expect(await screen.findByText("siti@example.test")).toBeTruthy();
+    const refocus = () => act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
+    permissions.splice(0, 2, "users:create");
+    await refocus();
+    await waitFor(() => expect(screen.queryByText("siti@example.test")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Invite user" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    permissions.splice(0, 1, "users:list");
+    await refocus();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    focusManager.setFocused(undefined);
   });
 });

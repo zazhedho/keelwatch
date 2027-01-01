@@ -27,7 +27,8 @@ a retry and a way to sign in.
 
 Texts live in `desktop/src/lib/i18n/en.ts` and `id.ts`. Both have the same type, so a missing translation fails the build.
 English is the default. The account's language wins after sign-in and is remembered on the device for the sign-in page. A
-language picked on the sign-in page is saved to the account at the next sign-in. Names and notes are never translated.
+language picked on the sign-in page is saved to the account at the next sign-in, also after a restart. Names and notes
+are never translated.
 
 Sign-out clears local credentials before attempting server revocation, which has a five-second deadline.
 Signing in requires saving the refresh token to the credential store.

@@ -20,7 +20,8 @@ function headline(t: Text, machines: number, monitors: Monitor[]): string {
   if (count("down")) return t.overview.down(count("down"), monitors.length);
   if (count("unknown")) return t.overview.unknown(count("unknown"));
   if (!active) return t.overview.allPaused;
-  return count("up") === active ? t.overview.allUp : t.overview.noneDown;
+  if (count("up") < active) return t.overview.noneDown;
+  return active < monitors.length ? t.overview.allActiveUp : t.overview.allUp;
 }
 
 export function Overview({

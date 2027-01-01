@@ -11,9 +11,12 @@ import { outageReason } from "../components/OutagePanel";
 import { causeText, serviceStatus, statusIcon, StatusMark } from "../components/StatusMark";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { secondsSince } from "../lib/format";
-import { useText } from "../lib/i18n";
+import { useText, type Text } from "../lib/i18n";
 import { getData, getPage, SessionGate } from "../lib/queries";
 import type { Check, Incident, Latency, Machine, Monitor as MonitorRecord, MonitorDetail } from "../lib/types";
+
+const recorded = (t: Text, kind: string | null, code: number | null) =>
+  [kind && causeText(t, kind, code), code !== null && kind !== "status" && t.cause.status(code)].filter(Boolean).join(". ");
 
 export function Monitor({
   id,
@@ -151,8 +154,8 @@ export function Monitor({
         {incidents.error && incidents.data && <DataTimestamp updatedAt={incidents.dataUpdatedAt} error={incidents.error} />}
         {incidents.data && incidentRows.length === 0 && <p className="empty-inline">{t.incidents.empty}</p>}
         {incidentRows.map((incident) => <article className="incident-row" key={incident.id}>
-          <div><h3 className={incident.ended_at ? undefined : "ongoing"}>{incident.ended_at ? t.incidents.ended(format.duration((Date.parse(incident.ended_at) - Date.parse(incident.started_at)) / 1000)) : t.incidents.ongoing(format.duration(secondsSince(incident.started_at)))}</h3><p>{causeText(t, incident.error_kind, incident.status_code)}</p></div>
-          <time dateTime={incident.started_at}>{format.dateTime(incident.started_at)}</time>
+          <div><h3 className={incident.ended_at ? undefined : "ongoing"}>{incident.ended_at ? t.incidents.ended(format.duration((Date.parse(incident.ended_at) - Date.parse(incident.started_at)) / 1000)) : t.incidents.ongoing(format.duration(secondsSince(incident.started_at)))}</h3><p>{recorded(t, incident.error_kind, incident.status_code)}</p></div>
+          <p><time dateTime={incident.started_at}>{format.dateTime(incident.started_at)}</time>{incident.ended_at && <> – <time dateTime={incident.ended_at}>{format.dateTime(incident.ended_at)}</time></>}</p>
         </article>)}
         {incidents.hasNextPage && <button className="button button--small" type="button" disabled={incidents.isFetching} onClick={() => { if (!incidents.isFetching) void incidents.fetchNextPage(); }}>{incidents.isFetching ? t.common.loading : t.common.loadMore}</button>}
       </section>
@@ -165,7 +168,7 @@ export function Monitor({
           {checks.data && checkRows.length === 0 && <p className="empty-inline">{t.checks.empty}</p>}
           {checkRows.map((check) => <article className="check-row" key={check.checked_at}>
             <StatusMark status={check.outcome} /><time dateTime={check.checked_at}>{format.dateTime(check.checked_at)}</time><span>{format.latency(check.latency_ms)}</span>
-            {check.outcome !== "up" && <span>{check.error_kind ? causeText(t, check.error_kind, check.status_code) : t.cause.uncertain}</span>}
+            <span>{recorded(t, check.error_kind, check.status_code) || (check.outcome !== "up" && t.cause.uncertain)}</span>
           </article>)}
           {checks.hasNextPage && <button className="button button--small" type="button" disabled={checks.isFetching} onClick={() => { if (!checks.isFetching) void checks.fetchNextPage(); }}>{checks.isFetching ? t.common.loading : t.common.loadMore}</button>}
         </>}

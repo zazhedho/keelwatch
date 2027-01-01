@@ -22,20 +22,22 @@ export function Users({ gate, profile }: { gate: SessionGate; profile: Profile }
 
   return <section aria-labelledby="users-title">
     <div className="section-heading">
-      <h2 id="users-title">{users.data ? t.users.count(users.data.length) : t.users.title}</h2>
+      <h2 id="users-title">{canList && users.data ? t.users.count(users.data.length) : t.users.title}</h2>
       {canInvite && <button className="button button--small button--icon" type="button" onClick={() => setInviting(true)}><Icon name="plus" />{t.users.invite}</button>}
     </div>
-    {resend.isSuccess && <Notice tone="info">{t.users.requestedFor(resend.variables)}</Notice>}
-    <FormNotice error={resend.error} />
-    {canList && users.isPending && <p className="loading-line">{t.users.loading}</p>}
-    {users.isError && !users.data && <><Notice>{formError(t, users.error) ?? t.users.failed}</Notice><button className="button" type="button" onClick={() => void users.refetch()}>{t.common.retry}</button></>}
-    {users.error && users.data && <DataTimestamp updatedAt={users.dataUpdatedAt} error={users.error} />}
-    {users.data?.length === 0 && <p className="empty-inline">{t.users.empty}</p>}
-    {users.data?.map((user) => <article className="setting-row" key={user.id}>
-      <div><h3>{user.name}</h3><p>{user.email}</p><p>{t.users.joined(user.role.display_name, format.dateTime(user.created_at))}</p></div>
-      {canInvite && user.id !== profile.id && <button className="button button--small" type="button" aria-label={t.users.resendTo(user.name)} disabled={resend.isPending} onClick={() => resend.mutate(user.email)}>{t.users.resend}</button>}
-    </article>)}
-    {inviting && <InviteDialog gate={gate} onClose={() => setInviting(false)} />}
+    {canList && <>
+      {resend.isSuccess && <Notice tone="info">{t.users.requestedFor(resend.variables)}</Notice>}
+      <FormNotice error={resend.error} />
+      {users.isPending && <p className="loading-line">{t.users.loading}</p>}
+      {users.isError && !users.data && <><Notice>{formError(t, users.error) ?? t.users.failed}</Notice><button className="button" type="button" onClick={() => void users.refetch()}>{t.common.retry}</button></>}
+      {users.error && users.data && <DataTimestamp updatedAt={users.dataUpdatedAt} error={users.error} />}
+      {users.data?.length === 0 && <p className="empty-inline">{t.users.empty}</p>}
+      {users.data?.map((user) => <article className="setting-row" key={user.id}>
+        <div><h3>{user.name}</h3><p>{user.email}</p><p>{t.users.joined(user.role.display_name, format.dateTime(user.created_at))}</p></div>
+        {canInvite && user.id !== profile.id && <button className="button button--small" type="button" aria-label={t.users.resendTo(user.name)} disabled={resend.isPending} onClick={() => resend.mutate(user.email)}>{t.users.resend}</button>}
+      </article>)}
+    </>}
+    {canInvite && inviting && <InviteDialog gate={gate} onClose={() => setInviting(false)} />}
   </section>;
 }
 
