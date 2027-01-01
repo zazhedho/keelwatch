@@ -1,21 +1,26 @@
 import type { Monitor } from "../lib/types";
 
-export type ServiceStatus = "down" | "up" | "paused" | "waiting" | "unknown";
+export type ServiceStatus = "down" | "up" | "paused" | "first" | "waiting" | "unknown";
 
 const statusText: Record<ServiceStatus, { mark: string; label: string }> = {
   down: { mark: "✕", label: "Mati" },
   up: { mark: "✓", label: "Hidup" },
   paused: { mark: "‖", label: "Jeda" },
-  waiting: { mark: "○", label: "Menunggu cek pertama" },
+  first: { mark: "○", label: "Menunggu cek pertama" },
+  waiting: { mark: "○", label: "Menunggu hasil cek" },
   unknown: { mark: "?", label: "Tidak pasti" },
 };
 
-const order: Record<ServiceStatus, number> = { down: 0, waiting: 1, up: 2, paused: 3, unknown: 4 };
+const order: Record<ServiceStatus, number> = { down: 0, unknown: 1, first: 2, waiting: 2, up: 3, paused: 4 };
+const maxCheckAge = 5 * 60_000;
 
-export function serviceStatus(paused: boolean, state: string, lastCheckedAt: string | null): ServiceStatus {
-  if (paused) return "paused";
-  if (!lastCheckedAt || state === "pending") return "waiting";
-  return state === "down" ? "down" : "up";
+export function serviceStatus(monitor: Monitor): ServiceStatus {
+  if (monitor.paused) return "paused";
+  if (monitor.state === "down") return "down";
+  if (!monitor.last_checked_at) return "first";
+  if (monitor.state === "pending") return "waiting";
+  const age = Date.parse(monitor.observed_at ?? "") - Date.parse(monitor.last_checked_at);
+  return monitor.last_latency_ms !== null && age >= 0 && age <= maxCheckAge ? "up" : "unknown";
 }
 
 export function StatusMark({ status }: { status: ServiceStatus }) {
@@ -25,8 +30,8 @@ export function StatusMark({ status }: { status: ServiceStatus }) {
 
 export function sortMonitors(monitors: Monitor[]): Monitor[] {
   return [...monitors].sort((a, b) => {
-    const status = serviceStatus(a.paused, a.state, a.last_checked_at);
-    const nextStatus = serviceStatus(b.paused, b.state, b.last_checked_at);
+    const status = serviceStatus(a);
+    const nextStatus = serviceStatus(b);
     return order[status] - order[nextStatus] || a.name.localeCompare(b.name, "id");
   });
 }

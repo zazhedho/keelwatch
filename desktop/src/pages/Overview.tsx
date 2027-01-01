@@ -28,7 +28,8 @@ export function Overview({
       focused.current = true;
     }
   }, [machines.data, machines.isError, monitors.data, monitors.isError]);
-  const downCount = monitors.data?.filter((monitor) => serviceStatus(monitor.paused, monitor.state, monitor.last_checked_at) === "down").length ?? 0;
+  const downCount = monitors.data?.filter((monitor) => serviceStatus(monitor) === "down").length ?? 0;
+  const unknownCount = monitors.data?.filter((monitor) => serviceStatus(monitor) === "unknown").length ?? 0;
   const timestamps = [machines.dataUpdatedAt, monitors.dataUpdatedAt].filter((value) => value > 0);
   const latestData = timestamps.length ? Math.min(...timestamps) : 0;
   const staleError = machines.error ?? monitors.error;
@@ -44,14 +45,20 @@ export function Overview({
   const dataMonitors = monitors.data ?? [];
   const groups = dataMachines.map((machine) => {
     const rows = sortMonitors(dataMonitors.filter((monitor) => monitor.machine_id === machine.id));
-    const down = rows.filter((monitor) => serviceStatus(monitor.paused, monitor.state, monitor.last_checked_at) === "down").length;
+    const down = rows.filter((monitor) => serviceStatus(monitor) === "down").length;
     return { machine, rows, down };
   }).sort((a, b) => b.down - a.down || a.machine.name.localeCompare(b.machine.name, "id"));
   return (
     <section className="page overview-page">
       <header className="page-heading">
         <h1 tabIndex={-1}>Ringkasan</h1>
-        <div className="summary-row"><p className={`summary-line${downCount ? " summary-line--down" : ""}`}>{downCount ? <><span aria-hidden="true">✕</span> {downCount} layanan mati</> : <><span aria-hidden="true">✓</span> Tidak ada layanan mati</>}</p><button className="text-button" type="button" onClick={() => { void machines.refetch(); void monitors.refetch(); }}>Perbarui</button></div>
+        <div className="summary-row">
+          <div>
+            <p className={`summary-line${downCount ? " summary-line--down" : ""}`}>{downCount ? <><span aria-hidden="true">✕</span> {downCount} layanan mati</> : unknownCount ? <><span aria-hidden="true">?</span> {unknownCount} layanan tidak pasti</> : <><span aria-hidden="true">✓</span> Tidak ada layanan mati</>}</p>
+            {downCount > 0 && unknownCount > 0 && <span>{unknownCount} layanan tidak pasti</span>}
+          </div>
+          <button className="text-button" type="button" onClick={() => { void machines.refetch(); void monitors.refetch(); }}>Perbarui</button>
+        </div>
       </header>
       {staleError && latestData > 0 ? <DataTimestamp updatedAt={latestData} error={staleError} /> : latestData > 0 ? <DataTimestamp updatedAt={latestData} /> : null}
       {dataMachines.length === 0 ? (

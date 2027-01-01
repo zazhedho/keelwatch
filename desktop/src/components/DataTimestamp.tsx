@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { AppError } from "../lib/api";
-import { formatClock, formatElapsed } from "../lib/format";
+import { formatClock, formatDateTime, formatElapsed } from "../lib/format";
 import { Notice } from "./Notice";
 
 export function DataTimestamp({ updatedAt, error }: { updatedAt: number; error?: unknown }) {
@@ -16,7 +16,11 @@ export function DataTimestamp({ updatedAt, error }: { updatedAt: number; error?:
       : error instanceof AppError && error.kind === "api" && error.status === 429
         ? "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."
         : "Data tidak dapat diperbarui.";
-    return <Notice tone="info">Data terakhir pukul {formatClock(updatedAt)}. {reason}</Notice>;
+    const updated = new Date(updatedAt);
+    const timestamp = updated.toDateString() === new Date(now).toDateString()
+      ? `pukul ${formatClock(updatedAt)}`
+      : formatDateTime(updated.toISOString());
+    return <Notice tone="info">Data terakhir {timestamp}. {reason}</Notice>;
   }
   return <p className="updated-at">Diperbarui {formatElapsed(updatedAt, now)} lalu</p>;
 }

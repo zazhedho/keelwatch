@@ -8,7 +8,7 @@ export function ServiceList({ monitors, onOpen }: { monitors: Monitor[]; onOpen:
       <table>
         <thead><tr><th scope="col">Status</th><th scope="col">Layanan</th><th scope="col">Lama mati</th><th scope="col">Waktu jawab</th><th scope="col">Hidup 24 jam</th></tr></thead>
         <tbody>{monitors.map((monitor) => {
-          const status = serviceStatus(monitor.paused, monitor.state, monitor.last_checked_at);
+          const status = serviceStatus(monitor);
           return <tr key={monitor.id}>
             <td><StatusMark status={status} /></td>
             <td><button className="service-name" type="button" onClick={() => onOpen(monitor.id)}>{monitor.name}</button></td>

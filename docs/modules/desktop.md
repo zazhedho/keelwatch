@@ -7,9 +7,14 @@ instance per origin. Desktop development and checks target macOS on Apple Silico
 
 The React app includes sign-in, a server and service overview, server and service details, user invites, and account
 password and session controls. Monitoring data refreshes every 30 seconds while the window is visible. A failed refresh
-keeps the last data visible and shows when it was last updated; an initial load failure offers a retry. Losing network
+keeps the last data visible and shows when it was last updated, with a date if it was a different local day.
+An initial load failure offers a retry. Losing network
 access does not clear the session. User lists and server lists load all pages; service checks and incidents load more
 pages on request.
+
+An active service last reported up shows “Tidak pasti” if its last check was more than five minutes old when
+PostgreSQL read it, its latest latency is missing, or the timestamps cannot establish freshness. The desktop
+compares the two timestamps from the API. Lists put uncertain services after outages and the overview counts both.
 
 Users with `users:list` or `users:create` can open Pengguna; superadmins can open it by role. Invitations can be
 resent from Pengguna. Role changes and user deletion are not available in this stage. Account lets a user change their

@@ -27,6 +27,7 @@ export type Monitor = {
   state: "pending" | "up" | "down";
   down_since: string | null;
   last_checked_at: string | null;
+  observed_at?: string;
   last_latency_ms: number | null;
   uptime_24h: number | null;
   created_at: string;

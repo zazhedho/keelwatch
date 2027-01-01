@@ -26,6 +26,7 @@ type Monitor = {
   state: "pending" | "up" | "down";
   down_since: string | null;
   last_checked_at: string | null;
+  observed_at?: string;
   last_latency_ms: number | null;
   uptime_24h: number | null;
   created_at: string;
@@ -59,6 +60,7 @@ const monitor = (overrides: Partial<Monitor> = {}): Monitor => ({
   state: "down",
   down_since: "2026-12-31T03:00:00Z",
   last_checked_at: "2026-12-31T03:01:00Z",
+  observed_at: "2026-12-31T03:02:00Z",
   last_latency_ms: null,
   uptime_24h: 98.2,
   created_at: "2026-12-31T03:00:00Z",
@@ -134,10 +136,71 @@ describe("desktop screens", () => {
   });
 
   it("keeps the last update time and tells the user to wait after a 429", () => {
-    render(<DataTimestamp updatedAt={Date.UTC(2027, 0, 1)} error={new AppError("api", 429)} />);
+    render(<DataTimestamp updatedAt={Date.now()} error={new AppError("api", 429)} />);
     const notice = screen.getByRole("status");
     expect(notice.textContent).toContain("Data terakhir pukul");
     expect(notice.textContent).toContain("Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.");
+  });
+
+  it("dates the last fetch when it was on a different local day", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2027, 0, 2, 8));
+    const error = new AppError("offline");
+    const view = render(<DataTimestamp updatedAt={new Date(2027, 0, 1, 6, 39).valueOf()} error={error} />);
+    expect(screen.getByRole("status").textContent).toContain("1 Jan 2027");
+    view.rerender(<DataTimestamp updatedAt={new Date(2027, 0, 2, 6, 39).valueOf()} error={error} />);
+    expect(screen.getByRole("status").textContent).toContain("Data terakhir pukul 06.39");
+  });
+
+  it("distinguishes a checked pending service from a service awaiting its first check", async () => {
+    signedIn((command, args) => {
+      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
+      if (String(args.path).startsWith("/api/machines?")) return page([machine()]);
+      if (String(args.path).startsWith("/api/monitors?")) return page([
+        monitor({ id: "checked", name: "Checked", state: "pending" }),
+        monitor({ id: "new", name: "New", state: "pending", last_checked_at: null }),
+      ]);
+      throw new Error(`Unexpected path: ${String(args.path)}`);
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: "Checked" });
+    expect(serviceRows()).toEqual(["Checked: Menunggu hasil cek", "New: Menunggu cek pertama"]);
+  });
+
+  it("uses server fetch time for uncertain services on overview, server, and service pages", async () => {
+    const user = userEvent.setup();
+    const observed_at = "2020-01-02T00:00:00Z";
+    const up = { state: "up" as const, down_since: null, observed_at };
+    const stale = monitor({ ...up, id: "stale", name: "Stale", last_checked_at: "2020-01-01T23:54:59Z", last_latency_ms: 10 });
+    const noResponse = monitor({ ...up, id: "no-response", name: "No response", last_checked_at: observed_at });
+    const healthy = monitor({ ...up, id: "healthy", name: "Healthy", last_checked_at: "2020-01-01T23:55:00Z", last_latency_ms: 10 });
+    const pending = monitor({ id: "pending", name: "Pending", state: "pending" });
+    let outage = false;
+    signedIn((command, args) => {
+      if (command !== "api_request") throw new Error(`Unexpected command: ${command}`);
+      const path = String(args.path);
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path.startsWith("/api/monitors?")) return page([healthy, pending, stale, noResponse, ...(outage ? [monitor()] : [])]);
+      if (path === "/api/monitors/stale") return envelope({ ...stale, uptime: { day: null, week: null, month: null } });
+      if (path.startsWith("/api/monitors/stale/")) return page([], 1, false, 20);
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    render(<App />);
+    expect(await screen.findByText("2 layanan tidak pasti")).toBeTruthy();
+    expect(screen.queryByText("Tidak ada layanan mati")).toBeNull();
+    expect(serviceRows()).toEqual(["No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
+    outage = true;
+    await user.click(screen.getByRole("button", { name: "Perbarui" }));
+    expect(await screen.findByText("1 layanan mati")).toBeTruthy();
+    expect(serviceRows()[0]).toBe("API: Mati");
+    expect(screen.getByText("2 layanan tidak pasti")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "VPS Utama" }));
+    await screen.findByRole("button", { name: "Stale" });
+    expect(serviceRows()).toEqual(["API: Mati", "No response: Tidak pasti", "Stale: Tidak pasti", "Pending: Menunggu hasil cek", "Healthy: Hidup"]);
+    await user.click(screen.getByRole("button", { name: "Stale" }));
+    expect(await screen.findByRole("heading", { name: "Stale" })).toBeTruthy();
+    expect(screen.getByText("Tidak pasti")).toBeTruthy();
   });
 
   it("shows login errors in Indonesian and keeps the submitted address", async () => {

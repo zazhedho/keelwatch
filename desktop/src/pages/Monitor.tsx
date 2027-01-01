@@ -105,7 +105,7 @@ export function Monitor({
   }, [record]);
   if (monitor.isPending) return <section className="page"><h1 tabIndex={-1}>Layanan</h1><p className="loading-line">Memuat layanan…</p></section>;
   if (!record) return <section className="page error-page"><h1 tabIndex={-1}>Layanan</h1><Notice>{formError(monitor.error) ?? "Layanan tidak bisa dimuat."}</Notice><button className="button" type="button" onClick={() => void monitor.refetch()}>Coba lagi</button></section>;
-  const status = serviceStatus(record.paused, record.state, record.last_checked_at);
+  const status = serviceStatus(record);
   const checkRows = [...new Map((checks.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((check) => [check.checked_at, check])).values()];
   const incidentRows = [...new Map((incidents.data?.pages.flatMap((page) => page.data ?? []) ?? []).map((incident) => [incident.id, incident])).values()];
 
