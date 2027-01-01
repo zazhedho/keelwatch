@@ -95,7 +95,6 @@ export const en = {
   },
   server: {
     title: "Server",
-    short: "Server",
     add: "Add server",
     edit: "Edit server",
     editShort: "Edit",

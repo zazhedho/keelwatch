@@ -70,6 +70,7 @@ export function Overview({
   const count: Counts = { down: 0, up: 0, paused: 0, first: 0, waiting: 0, unknown: 0 };
   for (const monitor of dataMonitors) count[serviceStatus(monitor)] += 1;
   const { title, tone } = situation(t, dataMachines.length, dataMonitors, count);
+  const staleUp = !!staleError && tone === "up";
   const onlyOutage = outages.length === 1 ? outages[0] : undefined;
   const groups = dataMachines.map((machine) => {
     const rows = sortMonitors(dataMonitors.filter((monitor) => monitor.machine_id === machine.id));
@@ -77,11 +78,11 @@ export function Overview({
   }).sort((a, b) => b.down - a.down || a.machine.name.localeCompare(b.machine.name, "id"));
 
   return (
-    <section className="page" data-tone={staleError && tone === "up" ? "calm" : tone}>
+    <section className="page" data-tone={staleUp ? "calm" : tone}>
       <div className={groups.length ? "band band--deep" : "band"}>
         <header className="page-heading">
           <div>
-            <h1 tabIndex={-1}>{title}</h1>
+            <h1 tabIndex={-1}>{staleUp ? t.overview.title : title}</h1>
             {onlyOutage && <p>{[onlyOutage.down_since && t.overview.lasted(format.duration(secondsSince(onlyOutage.down_since))), outageReason(t, format, onlyOutage)].filter(Boolean).join(" ")}</p>}
             {dataMonitors.length > count.down && <p>{t.overview.counts(count.up, count.unknown, count.first + count.waiting, count.paused)}</p>}
             <div className="heading-meta">
@@ -97,7 +98,7 @@ export function Overview({
       {groups.map(({ machine, rows }) => <section className="service-group" key={machine.id} aria-labelledby={`machine-${machine.id}`}>
         <div className="group-heading">
           <h2 id={`machine-${machine.id}`}><button className="heading-button" type="button" onClick={() => onOpenMachine(machine.id)}>{machine.name}<Icon name="next" /></button></h2>
-          {machine.note && <p>{machine.note}</p>}
+          {machine.note && <p title={machine.note}>{machine.note}</p>}
           <button className="button button--soft button--icon" type="button" aria-label={t.service.addTo(machine.name)} onClick={() => onAddMonitor(machine.id)}><Icon name="plus" />{t.service.short}</button>
         </div>
         {rows.length ? <ServiceCards monitors={rows} onOpen={onOpenMonitor} /> : <p className="sheet empty-sheet">{t.overview.noServices}</p>}

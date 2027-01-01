@@ -102,8 +102,10 @@ function AuthenticatedApp({ gate }: { gate: SessionGate }) {
 
   return <>
     <AppShell page={page} onNavigate={(target) => { setNotice(null); setPage(target); }}>
-      {notice && <Notice tone="info">{t.notices[notice]}</Notice>}
-      {profile.error && profile.dataUpdatedAt > 0 && <DataTimestamp updatedAt={profile.dataUpdatedAt} error={profile.error} />}
+      <div className="floating-notices">
+        {notice && <Notice tone="info">{t.notices[notice]}</Notice>}
+        {profile.error && profile.dataUpdatedAt > 0 && <DataTimestamp updatedAt={profile.dataUpdatedAt} error={profile.error} />}
+      </div>
       {content}
     </AppShell>
     {addingMachine && <MachineFormDialog gate={gate} initial={null} onClose={() => setAddingMachine(false)} onSaved={(machine: MachineRecord) => {

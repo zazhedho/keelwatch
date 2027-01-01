@@ -172,6 +172,8 @@ describe("overview", () => {
     expect(screen.getByText("1 up, 1 paused.")).toBeTruthy();
     const card = (name: string) => within(screen.getByRole("button", { name }).closest("li")!);
     expect(card("Shop API").getByText("Answered with status 503")).toBeTruthy();
+    expect(card("Shop API").getByText("example.com/health")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shop API" }).closest("li")?.title).toBe("Last 24 hours: down during 1 hour, up during 23 hours");
     expect(card("Off").getByText("Not checked while paused")).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: down during 1 hour, up during 23 hours" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Last 24 hours: up during 24 hours" })).toBeTruthy();
@@ -189,6 +191,25 @@ describe("overview", () => {
     expect(tone()).toBe("up");
     offline = true;
     await userEvent.setup().click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(tone()).toBe("calm"));
+    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
+  });
+
+  it.each(["/api/machines/", "/api/monitors?"])("turns a healthy server page neutral when %s can no longer be read", async (broken) => {
+    let offline = false;
+    signedIn((_command, args) => {
+      const path = String(args.path);
+      if (offline && path.startsWith(broken)) throw { kind: "Offline" };
+      if (path.startsWith("/api/machines?")) return page([machine()]);
+      return path.startsWith("/api/monitors?") ? page([up(), up({ id: "off", name: "Off", paused: true })]) : envelope(machine());
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: machine().name }));
+    expect(await screen.findByRole("button", { name: "Edit server" })).toBeTruthy();
+    await waitFor(() => expect(tone()).toBe("up"));
+    offline = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(tone()).toBe("calm"));
   });
 

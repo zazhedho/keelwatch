@@ -63,7 +63,7 @@ export function Machine({
   if (machine.isPending) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.server.title}</h1></div><p className="loading-line">{t.server.loading}</p></section>;
   if (!record) return <section className="page"><div className="band"><h1 tabIndex={-1}>{t.server.title}</h1></div><Notice>{formError(t, machine.error) ?? t.server.failed}</Notice><button className="button" type="button" onClick={() => void machine.refetch()}>{t.common.retry}</button></section>;
   const statuses = services.filter((service) => !service.paused).map(serviceStatus);
-  const tone = statuses.includes("down") ? "down" : statuses.length > 0 && !monitors.error && statuses.every((status) => status === "up") ? "up" : "calm";
+  const tone = statuses.includes("down") ? "down" : statuses.length > 0 && !machine.error && !monitors.error && statuses.every((status) => status === "up") ? "up" : "calm";
   const serviceCount = record.monitors.up + record.monitors.down + record.monitors.pending + record.monitors.paused;
 
   return (

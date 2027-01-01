@@ -95,7 +95,6 @@ export const id: Text = {
   },
   server: {
     title: "Server",
-    short: "Server",
     add: "Tambah server",
     edit: "Ubah server",
     editShort: "Ubah",
