@@ -1,0 +1,40 @@
+name: keelwatch
+
+services:
+  app:
+    image: ${KEELWATCH_IMAGE:?Set KEELWATCH_IMAGE to a published GHCR version tag or digest}
+    restart: always
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:18090:8090"
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8090
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Bound memory if a probe or request workload grows unexpectedly on this single VPS.
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+networks:
+  default:
+    name: keelwatch
+    # Host PostgreSQL and Redis bind to this gateway for app traffic.
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
+          gateway: 172.30.250.1

@@ -64,7 +64,8 @@ Settings, if any, go in `config.rs` with a test, and in `.env.example`.
 
 ## 5. Finish
 
-Add `docs/modules/order.md` and requests in the Postman collection, then run `make lint && make test && make sqlx-check`.
+Add `docs/modules/order.md` and requests to the [Keelwatch Postman collection](postman/keelwatch.postman_collection.json),
+then run `make lint && make test && make sqlx-check`.
 
 ## Shared files
 

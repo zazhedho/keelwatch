@@ -1,0 +1,258 @@
+{
+  "info": {
+    "name": "Keelwatch API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Auth (public)",
+      "item": [
+        {
+          "name": "Request registration OTP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/register/otp" }
+          }
+        },
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"email\": \"\",\n  \"password\": \"\",\n  \"otp\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/register" }
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"\",\n  \"password\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/login" }
+          }
+        },
+        {
+          "name": "Refresh token",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/refresh" }
+          }
+        },
+        {
+          "name": "Request password reset",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/password/forgot" }
+          }
+        },
+        {
+          "name": "Reset password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"password\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/password/reset" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth (signed in)",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "Logout",
+          "request": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/auth/logout" } }
+        },
+        {
+          "name": "Get profile",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/auth/me" } }
+        },
+        {
+          "name": "Update profile",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/me" }
+          }
+        },
+        {
+          "name": "Change password",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"current_password\": \"\",\n  \"new_password\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/auth/password" }
+          }
+        },
+        {
+          "name": "List sessions",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/auth/sessions" } }
+        },
+        {
+          "name": "End one session",
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/auth/sessions/{{sessionId}}" } }
+        },
+        {
+          "name": "End other sessions",
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/auth/sessions" } }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "List users",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/users" } }
+        },
+        {
+          "name": "Create user",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"email\": \"\",\n  \"password\": \"\",\n  \"role_id\": \"{{roleId}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/users" }
+          }
+        },
+        {
+          "name": "Get user",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/users/{{userId}}" } }
+        },
+        {
+          "name": "Update user",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"role_id\": \"{{roleId}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/users/{{userId}}" }
+          }
+        },
+        {
+          "name": "Delete user",
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/users/{{userId}}" } }
+        }
+      ]
+    },
+    {
+      "name": "Machines",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "List machines",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/machines" } }
+        },
+        {
+          "name": "Create machine",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"note\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/machines" }
+          }
+        },
+        {
+          "name": "Get machine",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/machines/{{machineId}}" } }
+        },
+        {
+          "name": "Update machine",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"note\": \"\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/machines/{{machineId}}" }
+          }
+        },
+        {
+          "name": "Delete machine",
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/machines/{{machineId}}" } }
+        }
+      ]
+    },
+    {
+      "name": "Monitors",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "List monitors",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors" } }
+        },
+        {
+          "name": "Create monitor",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"machine_id\": \"{{machineId}}\",\n  \"name\": \"\",\n  \"url\": \"\",\n  \"expected_status\": null\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/monitors" }
+          }
+        },
+        {
+          "name": "Get monitor",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}" } }
+        },
+        {
+          "name": "Update monitor",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"\",\n  \"url\": \"\",\n  \"expected_status\": null\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}" }
+          }
+        },
+        {
+          "name": "Delete monitor",
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}" } }
+        },
+        {
+          "name": "Pause monitor",
+          "request": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/pause" } }
+        },
+        {
+          "name": "Resume monitor",
+          "request": { "method": "POST", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/resume" } }
+        },
+        {
+          "name": "List checks",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/checks" } }
+        },
+        {
+          "name": "List incidents",
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{baseUrl}}/api/monitors/{{monitorId}}/incidents" } }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "", "type": "string" },
+    { "key": "accessToken", "value": "", "type": "string" },
+    { "key": "refreshToken", "value": "", "type": "string" },
+    { "key": "resetToken", "value": "", "type": "string" },
+    { "key": "userId", "value": "", "type": "string" },
+    { "key": "sessionId", "value": "", "type": "string" },
+    { "key": "roleId", "value": "", "type": "string" },
+    { "key": "machineId", "value": "", "type": "string" },
+    { "key": "monitorId", "value": "", "type": "string" }
+  ]
+}

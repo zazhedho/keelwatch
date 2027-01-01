@@ -13,7 +13,9 @@ README for token rules, payloads, error envelopes and guard behavior.
 | `JWT_SECRET` | Required signing secret; at least 32 characters. |
 | `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Registration defaults to `false`; OTP defaults to `true` but email OTP is disabled. Set registration to `true` and OTP to `false` to open registration. Setting both to `true` is a startup error. |
 | `PASSWORD_RESET_URL` | Required frontend URL used in reset messages. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Required SMTP settings. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
+| `SMTP_HOST`, `SMTP_FROM` | Required SMTP server and sender address. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
+| `SMTP_PORT`, `SMTP_TLS` | Optional SMTP settings; default to port `587` and `starttls`. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional SMTP credentials; set both or leave both empty. |
 | `TRUSTED_PROXIES` | Comma-separated proxy IPs or CIDRs used for client IP rate limits. |
 | `REDIS_URL` or `REDIS_HOST` | Redis 6.2 or newer is required for sessions, limits, OTP and reset tokens. |
 

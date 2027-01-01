@@ -1,0 +1,79 @@
+# This file is included inside nginx's http context (for example, conf.d/*.conf).
+server_tokens off;
+limit_req_zone $binary_remote_addr zone=keelwatch_api:10m rate=20r/s;
+
+log_format keelwatch_safe '$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent';
+
+# Cloudflare's published ranges. Refresh both address families from the official list before relying on this snapshot.
+set_real_ip_from 103.21.244.0/22;
+set_real_ip_from 103.22.200.0/22;
+set_real_ip_from 103.31.4.0/22;
+set_real_ip_from 104.16.0.0/13;
+set_real_ip_from 104.24.0.0/14;
+set_real_ip_from 108.162.192.0/18;
+set_real_ip_from 131.0.72.0/22;
+set_real_ip_from 141.101.64.0/18;
+set_real_ip_from 162.158.0.0/15;
+set_real_ip_from 172.64.0.0/13;
+set_real_ip_from 173.245.48.0/20;
+set_real_ip_from 188.114.96.0/20;
+set_real_ip_from 190.93.240.0/20;
+set_real_ip_from 197.234.240.0/22;
+set_real_ip_from 198.41.128.0/17;
+set_real_ip_from 2400:cb00::/32;
+set_real_ip_from 2405:b500::/32;
+set_real_ip_from 2405:8100::/32;
+set_real_ip_from 2606:4700::/32;
+set_real_ip_from 2803:f800::/32;
+set_real_ip_from 2a06:98c0::/29;
+set_real_ip_from 2c0f:f248::/32;
+real_ip_header CF-Connecting-IP;
+real_ip_recursive on;
+
+server {
+    listen 80;
+    server_name keelwatch.imyourz.com;
+    access_log /var/log/nginx/keelwatch_access.log keelwatch_safe;
+    return 308 https://keelwatch.imyourz.com$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name keelwatch.imyourz.com;
+
+    ssl_certificate /etc/letsencrypt/live/keelwatch.imyourz.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/keelwatch.imyourz.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 1m;
+    add_header Referrer-Policy no-referrer always;
+    access_log /var/log/nginx/keelwatch_access.log keelwatch_safe;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host keelwatch.imyourz.com;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 35s;
+    proxy_send_timeout 35s;
+
+    location ^~ /api/ {
+        limit_req zone=keelwatch_api burst=60 nodelay;
+        limit_req_status 429;
+        error_page 429 = @too_many_requests;
+        proxy_pass http://127.0.0.1:18090;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:18090;
+    }
+
+    location @too_many_requests {
+        default_type application/json;
+        add_header Retry-After 1 always;
+        add_header X-Request-Id $request_id always;
+        return 429 '{"log_id":"$request_id","code":429,"status":false,"message":"Too many requests","error":[{"code":"too_many_requests","message":"Please wait and try again shortly."}]}';
+    }
+}
