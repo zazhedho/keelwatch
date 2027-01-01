@@ -1,6 +1,6 @@
 # Keelwatch
 
-A Rust HTTP service foundation for monitoring users' services. Read `README.md` for the structure and
+A Rust HTTP service and macOS desktop app for monitoring users' services. Read `README.md` for the structure and
 `docs/adding-a-module.md` before adding a module.
 
 ## Rules
@@ -10,6 +10,10 @@ A Rust HTTP service foundation for monitoring users' services. Read `README.md` 
   each other. Only `crates/server` reads the environment. Modules do not import each other.
 - `api` may use `authkit` for guards and `Scope`; `infra` may use it only as a dev-dependency, and `domain` must never
   depend on it.
+- `desktop/src` is the React interface. `desktop/src-tauri` is a separate Cargo workspace and owns API calls and
+  credentials. React calls Tauri commands; it must not hold tokens or call the server directly.
+- Desktop dependency changes keep `desktop/package-lock.json` and `desktop/src-tauri/Cargo.lock` current. Use `npm ci`
+  in `desktop` and run `make desktop-check` from the repository root. Desktop support targets macOS on Apple Silicon.
 - **Never weaken a guard to make code pass:** `crates/server/tests/architecture.rs`, the lints in `Cargo.toml`,
   `clippy.toml`, `deny.toml` and `.github/workflows/`. Stop and ask the owner when a rule blocks the work.
 - **Secrets.** Types that hold a password or a connection URL do not implement `Debug`. Errors and logs never quote them.
@@ -28,5 +32,6 @@ A Rust HTTP service foundation for monitoring users' services. Read `README.md` 
 
 ## Definition of done
 
-- `make lint && make test && make sqlx-check` passes, and so does `cargo deny check` when dependencies changed.
-- `.sqlx`, `.env.example` and `docs/modules/` match the code.
+- `make lint && make test && make sqlx-check && make desktop-check` passes, and so does `cargo deny check` when
+  dependencies changed.
+- `.sqlx`, `.env.example`, `docs/modules/`, and `docs/postman/keelwatch.postman_collection.json` match the code.
