@@ -9,9 +9,44 @@ use tracing_subscriber::EnvFilter;
 use crate::app::App;
 use crate::config::{Config, Environment};
 
+pub mod alerts;
 mod app;
 mod config;
-mod sender;
+mod mail;
+pub mod worker;
+
+#[cfg(test)]
+mod test_logs {
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    pub struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Capture {
+        pub fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+            let capture = self.clone();
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || capture.clone())
+                .finish()
+        }
+
+        pub fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}
 
 enum Command {
     Serve,

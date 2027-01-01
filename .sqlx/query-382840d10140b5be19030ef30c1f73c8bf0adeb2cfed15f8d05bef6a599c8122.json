@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM checks AS check_row\n               JOIN monitors AS monitor ON monitor.id = check_row.monitor_id\n               WHERE monitor.owner_id = $1 AND monitor.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "382840d10140b5be19030ef30c1f73c8bf0adeb2cfed15f8d05bef6a599c8122"
+}

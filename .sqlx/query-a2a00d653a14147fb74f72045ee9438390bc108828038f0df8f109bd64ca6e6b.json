@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE incidents SET ended_at = greatest(started_at, now())\n                     WHERE monitor_id = $2 AND ended_at IS NULL\n                       AND EXISTS (SELECT 1 FROM monitors WHERE id = $2 AND owner_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a2a00d653a14147fb74f72045ee9438390bc108828038f0df8f109bd64ca6e6b"
+}

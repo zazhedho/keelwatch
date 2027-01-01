@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH due AS MATERIALIZED (\n                 SELECT monitors.id FROM monitors\n                 JOIN users ON users.id = monitors.owner_id\n                 WHERE monitors.next_check_at <= now() AND NOT monitors.paused\n                   AND users.deleted_at IS NULL\n                 ORDER BY monitors.next_check_at\n                 LIMIT $1 FOR UPDATE OF monitors SKIP LOCKED\n             ), ahead AS (\n                 SELECT monitors.id FROM monitors\n                 JOIN users ON users.id = monitors.owner_id\n                 WHERE monitors.next_check_at > now() + make_interval(secs => $3)\n                   AND NOT monitors.paused AND users.deleted_at IS NULL\n                 ORDER BY monitors.next_check_at\n                 LIMIT ($1 - (SELECT count(*) FROM due)) FOR UPDATE OF monitors SKIP LOCKED\n             ), claimed AS MATERIALIZED (\n                 SELECT id, clock_timestamp() AS claimed_at\n                 FROM (SELECT id FROM due UNION ALL SELECT id FROM ahead) AS locked\n             )\n             UPDATE monitors SET next_check_at = claimed.claimed_at + make_interval(secs => $2),\n                 last_claimed_at = claimed.claimed_at,\n                 revision = revision + (next_check_at > claimed.claimed_at + make_interval(secs => $3))::int\n             FROM claimed\n             WHERE monitors.id = claimed.id\n               AND (next_check_at <= claimed.claimed_at\n                    OR next_check_at > claimed.claimed_at + make_interval(secs => $3))\n             RETURNING monitors.id, revision, url, expected_status, last_claimed_at AS \"claimed_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expected_status",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "expected_status"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "claimed_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "monitors",
+            "name": "last_claimed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "bf7042c2ad56965dd96667931aefc8554facc6b7076e4ebccfb98938e314cba3"
+}

@@ -1,3 +1,6 @@
 pub mod database;
-pub mod product;
+pub mod http;
+pub mod machine;
+pub mod mail;
+pub mod monitor;
 pub mod redis;

@@ -11,7 +11,7 @@ pub(crate) enum ApiError {
     BadRequest(Vec<FieldError>),
     InvalidBody(&'static str),
     NotFound(&'static str),
-    Conflict(FieldError),
+    Conflict(ErrorDetail),
     MethodNotAllowed,
     PayloadTooLarge,
     UnsupportedMediaType,
@@ -42,7 +42,7 @@ impl IntoResponse for ApiError {
             Self::Conflict(error) => failure(
                 StatusCode::CONFLICT,
                 "The request conflicts with the current state of the resource",
-                vec![error.into()],
+                vec![error],
             ),
             Self::MethodNotAllowed => plain(
                 StatusCode::METHOD_NOT_ALLOWED,

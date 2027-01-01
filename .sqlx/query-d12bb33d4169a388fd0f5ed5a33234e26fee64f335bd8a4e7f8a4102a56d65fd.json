@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                         SELECT 1 FROM pg_stat_activity\n                         WHERE datname = current_database() AND wait_event_type = 'Lock'\n                           AND query LIKE '%SELECT alert.owner_id FROM alerts AS alert%'\n                     ) AS \"waiting!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d12bb33d4169a388fd0f5ed5a33234e26fee64f335bd8a4e7f8a4102a56d65fd"
+}

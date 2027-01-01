@@ -139,13 +139,13 @@ fn is_migration_name(name: &str) -> bool {
 #[test]
 fn migration_names_are_recognized() {
     assert!(is_migration_name(
-        "20260101000000_product_create_table.up.sql"
+        "20261231125446_machine_create_table.up.sql"
     ));
     for name in [
-        "20260101000000_product_create_table.sql",
-        "20260101_product_create_table.up.sql",
-        "20260101000000_product.up.sql",
-        "20260101000000_Product_create.up.sql",
+        "20261231125446_machine_create_table.sql",
+        "20261231_machine_create_table.up.sql",
+        "20261231125446_machine.up.sql",
+        "20261231125446_Machine_create.up.sql",
     ] {
         assert!(!is_migration_name(name), "{name}");
     }
@@ -195,7 +195,7 @@ fn imports(code: &str) -> String {
     found
 }
 
-/// Names other modules used in a path, such as `crate::product::Product`, or anywhere in an import.
+/// Names other modules used in a path, such as `crate::machine::Machine`, or anywhere in an import.
 fn foreign_modules(source: &str, own: &str, modules: &[&str]) -> Vec<String> {
     let code: Vec<_> = source
         .lines()
@@ -218,24 +218,24 @@ fn foreign_modules(source: &str, own: &str, modules: &[&str]) -> Vec<String> {
 
 #[test]
 fn foreign_modules_detects_imports() {
-    let found = |source| foreign_modules(source, "order", &["order", "product"]);
+    let found = |source| foreign_modules(source, "order", &["order", "machine"]);
     for source in [
-        "use crate::product::X;",
-        "use domain::product::X;",
-        "use domain::{order::A, product::B};",
-        "use super::super::product::X;",
-        "use domain::product as p;",
-        "pub(crate) use domain::{\n    order::A,\n    product as p,\n};",
+        "use crate::machine::X;",
+        "use domain::machine::X;",
+        "use domain::{order::A, machine::B};",
+        "use super::super::machine::X;",
+        "use domain::machine as p;",
+        "pub(crate) use domain::{\n    order::A,\n    machine as p,\n};",
     ] {
-        assert_eq!(found(source), ["product"], "{source}");
+        assert_eq!(found(source), ["machine"], "{source}");
     }
     for source in [
         "use crate::order::X;",
-        "let product = 1;",
-        "// product::x",
-        "by_product::x();",
-        "use crate::order::by_product;\nlet x = f(a, product);",
-        "use axum::routing::{get, product};",
+        "let machine = 1;",
+        "// machine::x",
+        "by_machine::x();",
+        "use crate::order::by_machine;\nlet x = f(a, machine);",
+        "use axum::routing::{get, machine};",
     ] {
         assert!(found(source).is_empty(), "{source}");
     }
@@ -307,9 +307,9 @@ fn modules_are_folders() {
 
 #[test]
 fn single_file_modules_are_detected() {
-    let modules = ["product"];
+    let modules = ["machine"];
     let found = |layer, files: &[&str]| single_file_modules(layer, files, &modules);
     assert_eq!(found("domain", &["lib.rs", "order.rs"]), ["order.rs"]);
-    assert_eq!(found("api", &["lib.rs", "product.rs"]), ["product.rs"]);
-    assert!(found("api", &["lib.rs", "error.rs", "product"]).is_empty());
+    assert_eq!(found("api", &["lib.rs", "machine.rs"]), ["machine.rs"]);
+    assert!(found("api", &["lib.rs", "error.rs", "machine"]).is_empty());
 }

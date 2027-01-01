@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checks (monitor_id, checked_at, outcome, error_kind)\n             VALUES ($1, $2, 'down', 'timeout')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b0c51364f163c257f606551a6919e4ff3ac010e666399764b40abe037cf325c4"
+}

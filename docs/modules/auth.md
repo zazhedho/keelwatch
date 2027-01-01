@@ -2,7 +2,7 @@
 
 The server hosts [authkit](https://github.com/zazhedho/authkit-rs#readme) for authentication, sessions and role-based
 permissions. The library does not read environment variables. The host parses configuration, connects PostgreSQL and
-Redis, runs authkit migrations before project migrations, and gives authkit an SMTP or custom mailer. See authkit's
+Redis, runs authkit migrations before project migrations, and gives authkit an SMTP mailer. See authkit's
 README for token rules, payloads, error envelopes and guard behavior.
 
 ## Host configuration
@@ -11,16 +11,16 @@ README for token rules, payloads, error envelopes and guard behavior.
 |---|---|
 | `APP_NAME` | Required. Names the service in emails and separates its tokens and Redis keys from other services. |
 | `JWT_SECRET` | Required signing secret; at least 32 characters. |
-| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Enable or disable registration and require email OTP. Both default to `true`. |
-| `PASSWORD_RESET_URL` | Frontend URL used in reset messages; required when a mailer is configured. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP sender. Compose uses Mailpit on `127.0.0.1:11025` for local development. |
-| `SENDER_URL`, `SENDER_API_KEY`, `SENDER_ID` | Service-sender integration; when `SENDER_URL` is set, `SMTP_*` is ignored. |
+| `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Registration defaults to `false`; OTP defaults to `true` but email OTP is disabled. Set registration to `true` and OTP to `false` to open registration. Setting both to `true` is a startup error. |
+| `PASSWORD_RESET_URL` | Required frontend URL used in reset messages. |
+| `SMTP_HOST`, `SMTP_FROM` | Required SMTP server and sender address. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
+| `SMTP_PORT`, `SMTP_TLS` | Optional SMTP settings; default to port `587` and `starttls`. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional SMTP credentials; set both or leave both empty. |
 | `TRUSTED_PROXIES` | Comma-separated proxy IPs or CIDRs used for client IP rate limits. |
 | `REDIS_URL` or `REDIS_HOST` | Redis 6.2 or newer is required for sessions, limits, OTP and reset tokens. |
 
-The service-sender takes precedence over SMTP. Outside local Mailpit, use TLS for SMTP and HTTPS for service-sender.
-Never log passwords, API keys, tokens, OTPs, reset links or connection URLs. If Redis is unavailable, protected routes
-and `/readyz` return 503.
+SMTP credentials must be set together. Use TLS when credentials connect to a non-loopback host. Never log passwords,
+tokens, OTPs, reset links or connection URLs. If Redis is unavailable, protected routes and `/readyz` return 503.
 
 ## Commands
 
@@ -39,7 +39,7 @@ project migrations, then grant them to roles through the role API as a superadmi
 
 ## Routes
 
-All routes use the `/api` prefix. Product permissions are listed in [product](product.md).
+Authentication API routes use the `/api` prefix. Machine routes require a signed-in account.
 
 | Method and route | Access |
 |---|---|
@@ -68,3 +68,17 @@ All routes use the `/api` prefix. Product permissions are listed in [product](pr
 | `DELETE /api/roles/{id}` | `roles:delete`. |
 | `PUT /api/roles/{id}/permissions` | `roles:update`; replaces all permissions. |
 | `GET /api/permissions` | `roles:view`. |
+
+The password reset page is served at the root and is public:
+
+| Method and route | Access |
+|---|---|
+| `GET`, `HEAD /reset-password` | Public; reset form. |
+| `GET`, `HEAD /reset-password/page.css` | Public; page stylesheet. |
+| `GET`, `HEAD /reset-password/page.js` | Public; page script. |
+
+The reset page removes the token from the address bar before adding its stylesheet and sends it only to the same-origin
+reset API. Authkit checks for 8–64 characters, a 72-byte UTF-8 maximum, an ASCII lowercase letter, an uppercase letter,
+a digit, and a symbol. It rejects case-folded matches for the name or name parts with at least 3 characters, email local
+parts before `@` with at least 3 characters, three ascending or descending ASCII letters or digits, and three identical
+consecutive digits. The new password must also differ from the current one.

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM checks WHERE (monitor_id, checked_at) IN (\n                 SELECT monitor_id, checked_at FROM checks\n                 WHERE checked_at < now() - interval '30 days'\n                 ORDER BY checked_at LIMIT $1 FOR UPDATE SKIP LOCKED\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "61c52da6d0e09ac7b325500213ed4289c29393e07d926e1d7c9ca9dd7cb95415"
+}

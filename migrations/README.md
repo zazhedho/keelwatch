@@ -7,6 +7,7 @@
 
 Get the timestamp with `date -u +%Y%m%d%H%M%S`. `crates/server/tests/architecture.rs` checks the names and that every
 `up` has its `down`.
+For example, the machine table migration is `20261231125446_machine_create_table.up.sql`.
 
 - One change per pair, for one module.
 - Never edit a migration that has been applied anywhere. sqlx stores a checksum and refuses to start when it changes.

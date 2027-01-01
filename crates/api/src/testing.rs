@@ -6,7 +6,11 @@ use authkit::{Kit, Scope};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
-use domain::product::{ProductService, fake::FakeProductRepository};
+use domain::machine::{MachineService, fake::FakeMachineRepository};
+use domain::monitor::{
+    MonitorService,
+    fake::{FakeMonitorRepository, FakeProber},
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -16,6 +20,7 @@ pub(crate) struct Reply {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Value,
+    pub(crate) raw_body: String,
 }
 
 pub(crate) fn options() -> HttpOptions {
@@ -33,26 +38,25 @@ impl Readiness for Ready {
     async fn is_ready(&self) -> bool {
         true
     }
+
+    async fn worker_is_alive(&self) -> bool {
+        true
+    }
 }
 
 /// Every module on an empty fake. A module's tests replace their own field, so they never name another module.
 pub(crate) fn services() -> Services {
     Services {
-        product: Arc::new(ProductService::new(Arc::new(FakeProductRepository::new()))),
+        machine: Arc::new(MachineService::new(Arc::new(FakeMachineRepository::new()))),
+        monitor: Arc::new(MonitorService::new(
+            Arc::new(FakeMonitorRepository::new()),
+            Arc::new(FakeProber),
+        )),
     }
 }
 
 pub(crate) fn router(services: Services) -> Router {
-    router_as(
-        services,
-        Some(Scope::for_test(&[
-            ("products", "list"),
-            ("products", "view"),
-            ("products", "create"),
-            ("products", "update"),
-            ("products", "delete"),
-        ])),
-    )
+    router_as(services, Some(Scope::for_test(&[])))
 }
 
 pub(crate) fn router_as(services: Services, scope: Option<Scope>) -> Router {
@@ -64,10 +68,12 @@ pub(crate) async fn send(router: &Router, request: Request<Body>) -> Reply {
     let response = router.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let bytes = to_bytes(body, usize::MAX).await.unwrap();
+    let raw_body = String::from_utf8_lossy(&bytes).into_owned();
     Reply {
         status: parts.status,
         headers: parts.headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        body: serde_json::from_str(&raw_body).unwrap_or(Value::Null),
+        raw_body,
     }
 }
 
@@ -107,9 +113,71 @@ mod tests {
         let app = router_as(services(), None);
         assert_eq!(send(&app, get("/healthcheck")).await.status, StatusCode::OK);
         assert_eq!(send(&app, get("/readyz")).await.status, StatusCode::OK);
+        assert_eq!(send(&app, get("/workerz")).await.status, StatusCode::OK);
         assert_eq!(
-            send(&app, get("/api/products")).await.status,
+            send(&app, get("/api/machines")).await.status,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn password_reset_page_assets_are_public_and_protected_from_caching_and_referrers() {
+        use super::request;
+
+        const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        const ENCODED_TOKEN: &str = "privacy-marker%3Cprobe%3E";
+        const DECODED_TOKEN: &str = "privacy-marker<probe>";
+        let app = router_as(services(), None);
+        for (path, content_type) in [
+            ("/reset-password", "text/html; charset=utf-8"),
+            ("/reset-password/page.css", "text/css; charset=utf-8"),
+            ("/reset-password/page.js", "text/javascript; charset=utf-8"),
+        ] {
+            let request_path = format!("{path}?token={ENCODED_TOKEN}");
+            let reply = send(&app, get(&request_path)).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert_eq!(reply.headers["content-type"], content_type);
+            assert_eq!(reply.headers["cache-control"], "no-store");
+            assert_eq!(reply.headers["referrer-policy"], "no-referrer");
+            assert_eq!(reply.headers["x-content-type-options"], "nosniff");
+            assert_eq!(reply.headers["content-security-policy"], CSP);
+            assert!(!reply.raw_body.contains(ENCODED_TOKEN));
+            assert!(!reply.raw_body.contains(DECODED_TOKEN));
+
+            let head = send(&app, request("HEAD", &request_path, "")).await;
+            assert_eq!(head.status, StatusCode::OK);
+            assert_eq!(head.headers["content-type"], content_type);
+            assert_eq!(head.headers["cache-control"], "no-store");
+            assert_eq!(head.headers["referrer-policy"], "no-referrer");
+            assert_eq!(head.headers["x-content-type-options"], "nosniff");
+            assert_eq!(head.headers["content-security-policy"], CSP);
+
+            let api_path = path.split('?').next().unwrap();
+            assert_eq!(
+                send(&app, get(&format!("/api{api_path}"))).await.status,
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_page_scrubs_the_token_before_loading_styles() {
+        let app = router_as(services(), None);
+        let reply = send(&app, get("/reset-password")).await;
+        assert!(
+            reply
+                .raw_body
+                .contains("<script src=\"/reset-password/page.js\"></script>")
+        );
+        assert!(!reply.raw_body.contains("page.css"));
+        assert!(reply.raw_body.contains("id=\"state-message\" class=\"notice\" role=\"status\" aria-live=\"polite\" tabindex=\"-1\""));
+
+        let script = send(&app, get("/reset-password/page.js")).await;
+        let scrub = script.raw_body.find("window.history.replaceState").unwrap();
+        let stylesheet = script
+            .raw_body
+            .find("document.head.append(stylesheet)")
+            .unwrap();
+        assert!(scrub < stylesheet);
     }
 }

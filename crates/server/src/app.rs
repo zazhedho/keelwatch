@@ -6,17 +6,23 @@ use std::time::Duration;
 use anyhow::Context;
 use api::{HttpOptions, Readiness, Services};
 use async_trait::async_trait;
-use authkit::{Kit, Mailer, SmtpMailer, SmtpOptions};
-use domain::product::{ProductRepository, ProductService};
+use authkit::{Config as AuthConfig, Kit, Mailer};
+use domain::machine::MachineService;
+use domain::monitor::MonitorService;
 use infra::database::{self, PgPool};
-use infra::product::{CachedProductRepository, PgProductRepository};
+use infra::machine::PgMachineRepository;
+use infra::mail::SmtpSender;
+use infra::monitor::{
+    HttpConnectivity, HttpProber, PgAlertRepository, PgMonitorRepository, PgScheduleRepository,
+};
 use infra::redis::{self, ConnectionManager};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-use crate::config::{Config, ServiceSenderOptions};
-use crate::sender::SenderMailer;
+use crate::config::Config;
+use crate::mail::KeelwatchMailer;
+use crate::worker::{Heartbeat, WorkerParts};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -24,6 +30,7 @@ pub struct App {
     pool: PgPool,
     kit: Kit,
     services: Services,
+    worker: WorkerParts,
     http: HttpOptions,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
@@ -33,6 +40,7 @@ struct ServerReadiness {
     pool: PgPool,
     kit: Kit,
     draining: Arc<AtomicBool>,
+    heartbeat: Heartbeat,
 }
 
 #[async_trait]
@@ -48,24 +56,52 @@ impl Readiness for ServerReadiness {
         .await
         .unwrap_or(false)
     }
+
+    async fn worker_is_alive(&self) -> bool {
+        self.heartbeat.is_recent()
+    }
 }
 
 impl App {
-    pub async fn build(mut config: Config) -> anyhow::Result<Self> {
+    pub async fn build(config: Config) -> anyhow::Result<Self> {
+        if config.environment == crate::config::Environment::Production
+            && config.auth.trusted_proxies.is_empty()
+        {
+            tracing::warn!("TRUSTED_PROXIES is empty; clients behind a proxy share one rate limit");
+        }
         let pool = database::connect(&config.database).await?;
         let redis = redis::connect(&config.redis).await?;
         if config.run_migration {
             authkit::migrate(&pool).await?;
             database::migrate(&pool).await?;
         }
-        let kit = make_kit(&mut config, &pool, redis.clone())?;
+        let prober = Arc::new(
+            HttpProber::new()
+                .map_err(|_| anyhow::anyhow!("cannot configure monitor HTTP prober"))?,
+        );
+        let connectivity = Arc::new(
+            HttpConnectivity::new(config.connectivity_urls)
+                .map_err(|_| anyhow::anyhow!("CONNECTIVITY_URLS is invalid"))?,
+        );
         let services = Services {
-            product: product_service(&pool, redis, &config),
+            machine: machine_service(&pool),
+            monitor: monitor_service(&pool, prober.clone()),
+        };
+        let mail = Arc::new(SmtpSender::new(config.smtp).context("cannot configure SMTP")?);
+        let kit = make_kit(config.auth, mail.clone(), &pool, redis)?;
+        let worker = WorkerParts {
+            schedule: Arc::new(PgScheduleRepository::new(pool.clone())),
+            alerts: Arc::new(PgAlertRepository::new(pool.clone())),
+            prober,
+            connectivity,
+            mail,
+            concurrency: config.check_concurrency,
         };
         Ok(Self {
             pool,
             kit,
             services,
+            worker,
             http: config.http,
             shutdown_delay: config.shutdown_delay,
             shutdown_timeout: config.shutdown_timeout,
@@ -83,8 +119,12 @@ impl App {
             pool: self.pool.clone(),
             kit: self.kit.clone(),
             draining: draining.clone(),
+            heartbeat: Heartbeat::default(),
         };
+        let heartbeat = readiness.heartbeat.clone();
         let router = api::router(self.services, &self.kit, &self.http, Arc::new(readiness));
+        let (worker_stop, worker_receiver) = watch::channel(false);
+        let mut worker = tokio::spawn(crate::worker::run(self.worker, heartbeat, worker_receiver));
         let (stop, stopped) = oneshot::channel::<()>();
         let server = axum::serve(
             listener,
@@ -93,75 +133,82 @@ impl App {
         .with_graceful_shutdown(async {
             let _ = stopped.await;
         });
-        let server = tokio::spawn(server.into_future());
-
-        shutdown.await;
+        let mut server = tokio::spawn(server.into_future());
+        let worker_failed = tokio::select! {
+            biased;
+            _ = &mut worker => true,
+            _ = shutdown => false,
+        };
+        let mut worker_finished = worker_failed;
+        let mut server_finished = false;
         let deadline = Instant::now() + self.shutdown_timeout;
         tracing::info!("shutting down");
         draining.store(true, Ordering::Relaxed);
+        let _ = worker_stop.send(true);
 
-        tokio::time::timeout_at(deadline, async {
+        match tokio::time::timeout_at(deadline, async {
             tokio::time::sleep(self.shutdown_delay).await;
             drop(stop);
-            server.await??;
+            let result = (&mut server).await;
+            server_finished = true;
+            result??;
+            if !worker_finished {
+                let result = (&mut worker).await;
+                worker_finished = true;
+                result.map_err(|_| anyhow::anyhow!("background worker failed"))?;
+            }
             self.kit.close().await;
             self.pool.close().await;
             anyhow::Ok(())
         })
         .await
-        .context("shutdown timed out")?
+        {
+            Ok(Ok(())) if worker_failed => Err(anyhow::anyhow!("background worker stopped")),
+            Ok(result) => result,
+            Err(_) => {
+                if !server_finished {
+                    server.abort();
+                    let _ = server.await;
+                }
+                if !worker_finished {
+                    worker.abort();
+                    let _ = worker.await;
+                }
+                Err(anyhow::anyhow!("shutdown timed out"))
+            }
+        }
     }
 }
 
-fn product_service(
-    pool: &PgPool,
-    redis: ConnectionManager,
-    config: &Config,
-) -> Arc<ProductService> {
-    let postgres = Arc::new(PgProductRepository::new(pool.clone()));
-    let repository: Arc<dyn ProductRepository> = Arc::new(CachedProductRepository::new(
-        postgres,
-        redis,
-        &config.app_name,
-        config.product_cache_ttl,
-    ));
-    Arc::new(ProductService::new(repository))
+fn machine_service(pool: &PgPool) -> Arc<MachineService> {
+    Arc::new(MachineService::new(Arc::new(PgMachineRepository::new(
+        pool.clone(),
+    ))))
 }
 
-pub async fn account_kit(mut config: Config) -> anyhow::Result<(PgPool, Kit)> {
+fn monitor_service(pool: &PgPool, prober: Arc<HttpProber>) -> Arc<MonitorService> {
+    Arc::new(MonitorService::new(
+        Arc::new(PgMonitorRepository::new(pool.clone())),
+        prober,
+    ))
+}
+
+pub async fn account_kit(config: Config) -> anyhow::Result<(PgPool, Kit)> {
     let pool = database::connect(&config.database).await?;
     let redis = redis::connect(&config.redis).await?;
-    let kit = make_kit(&mut config, &pool, redis)?;
+    let mail = Arc::new(SmtpSender::new(config.smtp).context("cannot configure SMTP")?);
+    let kit = make_kit(config.auth, mail, &pool, redis)?;
     Ok((pool, kit))
 }
 
-fn make_kit(config: &mut Config, pool: &PgPool, redis: ConnectionManager) -> anyhow::Result<Kit> {
-    Kit::new(
-        config.auth.clone(),
-        pool.clone(),
-        redis,
-        mailer(config.smtp.take(), config.sender.take())?,
-    )
-    .context("cannot initialize authkit")
-}
-
-fn mailer(
-    smtp: Option<SmtpOptions>,
-    sender: Option<ServiceSenderOptions>,
-) -> anyhow::Result<Option<Arc<dyn Mailer>>> {
-    if let Some(sender) = sender {
-        return SenderMailer::new(
-            sender.url,
-            sender.api_key,
-            sender.sender_id,
-            sender.app_name,
-        )
-        .map(|mailer| Some(Arc::new(mailer) as Arc<dyn Mailer>))
-        .context("cannot configure service-sender");
-    }
-    smtp.map(|options| SmtpMailer::new(options).map(|mailer| Arc::new(mailer) as Arc<dyn Mailer>))
-        .transpose()
-        .context("cannot configure SMTP")
+fn make_kit(
+    auth: AuthConfig,
+    mail: Arc<SmtpSender>,
+    pool: &PgPool,
+    redis: ConnectionManager,
+) -> anyhow::Result<Kit> {
+    let mailer: Arc<dyn Mailer> = Arc::new(KeelwatchMailer(mail));
+    Kit::new(auth, pool.clone(), redis, Some(mailer)).context("cannot initialize authkit")
 }
 
 pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
@@ -175,20 +222,188 @@ pub async fn migrate_only(config: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::Mutex;
 
     use api::HttpOptions;
+    use async_trait::async_trait;
+    use domain::monitor::{
+        AlertBatch, AlertRepository, CheckResult, Connectivity, DueCheck, ErrorKind, MonitorError,
+        Outcome, Prober, ScheduleRepository,
+    };
+    use domain::shared::FieldError;
     use infra::database::{DatabaseConnection, DatabaseOptions};
+    use infra::mail::{SmtpSettings, SmtpTls};
+    use infra::monitor::{PgAlertRepository, PgScheduleRepository};
     use infra::redis::RedisConnection;
     use serde_json::Value;
+    use time::OffsetDateTime;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
-    use tokio::sync::oneshot;
+    use tokio::sync::{Notify, oneshot};
     use tokio::task::JoinHandle;
 
     use super::*;
     use crate::config::Environment;
 
-    const PRODUCT: &str = r#"{"sku":"A","name":"Kopi","price":1}"#;
+    const MACHINE: &str = r#"{"name":"Machine","note":""}"#;
+
+    struct CapacityProber;
+
+    #[async_trait]
+    impl Prober for CapacityProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            CheckResult {
+                outcome: Outcome::Down(ErrorKind::Timeout),
+                status_code: None,
+                latency_ms: None,
+            }
+        }
+    }
+
+    struct Online;
+
+    #[async_trait]
+    impl Connectivity for Online {
+        async fn is_online(&self, _probe_started: std::time::Instant) -> bool {
+            true
+        }
+    }
+
+    struct TestProber;
+
+    #[async_trait]
+    impl Prober for TestProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            CheckResult {
+                outcome: Outcome::Up,
+                status_code: Some(200),
+                latency_ms: Some(1),
+            }
+        }
+    }
+
+    struct EmptyAlerts;
+
+    #[async_trait]
+    impl AlertRepository for EmptyAlerts {
+        async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
+            Ok(None)
+        }
+
+        async fn has_waiting(&self) -> Result<bool, MonitorError> {
+            Ok(false)
+        }
+
+        async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
+            Ok(())
+        }
+
+        async fn expire(&self) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct PanickingAlerts;
+
+    #[async_trait]
+    impl AlertRepository for PanickingAlerts {
+        async fn claim(&self) -> Result<Option<AlertBatch>, MonitorError> {
+            panic!("test alert claim panic");
+        }
+
+        async fn has_waiting(&self) -> Result<bool, MonitorError> {
+            Ok(false)
+        }
+
+        async fn mark_sent(&self, _ids: &[uuid::Uuid]) -> Result<(), MonitorError> {
+            Ok(())
+        }
+
+        async fn expire(&self) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct TestSchedule {
+        due: Mutex<Vec<DueCheck>>,
+    }
+
+    impl TestSchedule {
+        fn one_due() -> Self {
+            Self {
+                due: Mutex::new(vec![DueCheck {
+                    monitor_id: uuid::Uuid::now_v7(),
+                    revision: 0,
+                    claimed_at: OffsetDateTime::UNIX_EPOCH,
+                    url: "https://monitor.example.test/secret".to_owned(),
+                    expected_status: None,
+                }]),
+            }
+        }
+
+        fn empty() -> Self {
+            Self {
+                due: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ScheduleRepository for TestSchedule {
+        async fn claim(&self, limit: i64) -> Result<Vec<DueCheck>, MonitorError> {
+            let mut due = self.due.lock().unwrap();
+            let count = usize::try_from(limit).unwrap_or(0).min(due.len());
+            Ok(due.drain(..count).collect())
+        }
+
+        async fn record(
+            &self,
+            _due: &DueCheck,
+            _checked_at: OffsetDateTime,
+            _result: &CheckResult,
+        ) -> Result<bool, MonitorError> {
+            Ok(true)
+        }
+
+        async fn prune(&self, _limit: i64) -> Result<u64, MonitorError> {
+            Ok(0)
+        }
+    }
+
+    struct ProbeDrop(Arc<Notify>);
+
+    impl Drop for ProbeDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    struct StuckProber {
+        started: Arc<Notify>,
+        dropped: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Prober for StuckProber {
+        fn check_url(&self, url: &str) -> Result<String, FieldError> {
+            Ok(url.to_owned())
+        }
+
+        async fn probe(&self, _url: &str, _expected_status: Option<u16>) -> CheckResult {
+            let _drop = ProbeDrop(self.dropped.clone());
+            self.started.notify_one();
+            std::future::pending::<CheckResult>().await
+        }
+    }
 
     fn test_url(name: &str) -> String {
         std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by `make test`"))
@@ -204,8 +419,9 @@ mod tests {
         let mut auth =
             authkit::Config::new(app_name.clone(), "authkit-test-secret-long-enough-000");
         auth.registration = authkit::Registration::Closed;
+        auth.password_reset_url = Some("http://localhost:8090/reset-password".to_owned());
         Config {
-            app_name,
+            app_name: app_name.clone(),
             environment: Environment::Development,
             address: "127.0.0.1:0".parse().unwrap(),
             log_filter: "info".into(),
@@ -216,39 +432,28 @@ mod tests {
             },
             redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
             auth,
-            smtp: None,
-            sender: None,
-            product_cache_ttl: Duration::from_secs(60),
+            smtp: SmtpSettings {
+                host: "127.0.0.1".to_owned(),
+                port: 11026,
+                username: None,
+                password: None,
+                from: "Keelwatch <no-reply@example.test>".to_owned(),
+                tls: infra::mail::SmtpTls::None,
+            },
             run_migration: true,
             http: HttpOptions {
                 request_timeout: Duration::from_secs(30),
                 max_body_bytes: 1024,
                 cors_allowed_origins: Vec::new(),
             },
+            check_concurrency: 200,
+            connectivity_urls: [
+                "https://www.gstatic.com/generate_204".to_owned(),
+                "https://cp.cloudflare.com/generate_204".to_owned(),
+            ],
             shutdown_delay: Duration::from_millis(300),
             shutdown_timeout: Duration::from_secs(5),
         }
-    }
-
-    #[test]
-    fn service_sender_takes_precedence_over_smtp() {
-        let smtp = SmtpOptions {
-            host: "localhost".to_owned(),
-            port: 0,
-            username: None,
-            password: None,
-            from: "not-an-address".to_owned(),
-            tls: authkit::SmtpTls::None,
-            app_name: "Shop".to_owned(),
-        };
-        let sender = ServiceSenderOptions {
-            url: "http://sender.test".to_owned(),
-            api_key: "api-key-secret".to_owned(),
-            sender_id: None,
-            app_name: "Shop".to_owned(),
-        };
-
-        assert!(mailer(Some(smtp), Some(sender)).is_ok_and(|mailer| mailer.is_some()));
     }
 
     struct Running {
@@ -259,7 +464,16 @@ mod tests {
     }
 
     async fn start(config: Config) -> Running {
-        let app = App::build(config).await.unwrap();
+        let mut app = App::build(config).await.unwrap();
+        app.worker.prober = Arc::new(TestProber);
+        start_app(app).await
+    }
+
+    async fn start_real(config: Config) -> Running {
+        start_app(App::build(config).await.unwrap()).await
+    }
+
+    async fn start_app(app: App) -> Running {
         let kit = app.kit.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -330,63 +544,87 @@ mod tests {
         body["data"]["access_token"].as_str().unwrap().to_owned()
     }
 
+    async fn create_machine(address: SocketAddr, token: &str, name: &str) -> String {
+        let body = format!(r#"{{"name":"{name}","note":""}}"#);
+        let response = send_with_token(address, "POST", "/api/machines", &body, Some(token)).await;
+        assert_eq!(response.split(' ').nth(1), Some("201"), "{response}");
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        format!("/api/machines/{}", body["data"]["id"].as_str().unwrap())
+    }
+
+    async fn create_monitor(address: SocketAddr, token: &str, machine: &str, name: &str) -> String {
+        let machine_id = machine.rsplit('/').next().unwrap();
+        let body = format!(
+            r#"{{"machine_id":"{machine_id}","name":"{name}","url":"https://example.test/","expected_status":null}}"#
+        );
+        let response = send_with_token(address, "POST", "/api/monitors", &body, Some(token)).await;
+        assert_eq!(response.split(' ').nth(1), Some("201"));
+        let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        format!("/api/monitors/{}", body["data"]["id"].as_str().unwrap())
+    }
+
     async fn status(address: SocketAddr, method: &str, path: &str, body: &str) -> u16 {
         let response = send(address, method, path, body).await;
         response.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    async fn mailpit_otp(base_url: &str, email: &str) -> String {
-        let client = crate::sender::client_builder().unwrap().build().unwrap();
+    async fn mailpit_message(base_url: &str, email: &str) -> (String, String) {
+        let client = infra::http::client_builder().unwrap().build().unwrap();
         let mut message_id = None;
+        let mut subject = String::new();
         for _ in 0..100 {
-            let summary = client
+            let response = client
                 .get(format!("{}/api/v1/search", base_url.trim_end_matches('/')))
                 .query(&[("query", format!("to:{email}"))])
                 .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
-            message_id = summary["messages"].as_array().and_then(|messages| {
-                messages
-                    .iter()
-                    .find(|message| {
-                        message["To"].as_array().is_some_and(|recipients| {
-                            recipients
-                                .iter()
-                                .any(|recipient| recipient["Address"].as_str() == Some(email))
-                        })
+                .await;
+            let Ok(response) = response else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let Ok(response) = response.error_for_status() else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let Ok(summary) = response.json::<Value>().await else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let found = summary["messages"].as_array().and_then(|messages| {
+                messages.iter().find(|message| {
+                    message["To"].as_array().is_some_and(|recipients| {
+                        recipients
+                            .iter()
+                            .any(|recipient| recipient["Address"].as_str() == Some(email))
                     })
-                    .and_then(|message| message["ID"].as_str())
-                    .map(str::to_owned)
+                })
             });
+            if let Some(message) = found {
+                message_id = message["ID"].as_str().map(str::to_owned);
+                subject = message["Subject"].as_str().unwrap_or_default().to_owned();
+            }
             if message_id.is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let message_id = message_id.expect("Mailpit did not receive the registration message");
-        let text = client
+        let Some(message_id) = message_id else {
+            return (subject, String::new());
+        };
+        let response = client
             .get(format!(
                 "{}/view/{message_id}.txt",
                 base_url.trim_end_matches('/')
             ))
             .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        text.split_once("Your verification code is ")
-            .and_then(|(_, message)| message.get(..6))
-            .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
-            .expect("Mailpit message did not contain the six-digit OTP")
-            .to_owned()
+            .await;
+        let Ok(response) = response else {
+            return (subject, String::new());
+        };
+        let Ok(response) = response.error_for_status() else {
+            return (subject, String::new());
+        };
+        (subject, response.text().await.unwrap_or_default())
     }
 
     #[sqlx::test(migrations = false)]
@@ -396,9 +634,9 @@ mod tests {
         let (email, password) = create_admin(&running).await;
         let token = login(address, &email, &password).await;
         let created =
-            send_with_token(address, "POST", "/api/products", PRODUCT, Some(&token)).await;
+            send_with_token(address, "POST", "/api/machines", MACHINE, Some(&token)).await;
         assert_eq!(created.split(' ').nth(1), Some("201"), "{created}");
-        let listed = send_with_token(address, "GET", "/api/products", "", Some(&token)).await;
+        let listed = send_with_token(address, "GET", "/api/machines", "", Some(&token)).await;
         assert_eq!(listed.split(' ').nth(1), Some("200"), "{listed}");
         assert_eq!(status(address, "GET", "/readyz", "").await, 200);
 
@@ -422,7 +660,7 @@ mod tests {
             .await
             .unwrap();
         let response =
-            send_with_token(running.address, "GET", "/api/products", "", Some(&token)).await;
+            send_with_token(running.address, "GET", "/api/machines", "", Some(&token)).await;
         assert_eq!(response.split(' ').nth(1), Some("401"), "{response}");
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
@@ -455,7 +693,7 @@ mod tests {
         let mut stuck = TcpStream::connect(running.address).await.unwrap();
         let authorization = format!("authorization: Bearer {token}\r\n");
         let request = format!(
-            "POST /api/products HTTP/1.1\r\nhost: test\r\n{authorization}\
+            "POST /api/machines HTTP/1.1\r\nhost: test\r\n{authorization}\
              content-type: application/json\r\ncontent-length: 10\r\n\r\n"
         );
         stuck.write_all(request.as_bytes()).await.unwrap();
@@ -469,11 +707,125 @@ mod tests {
         assert!(elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(2));
     }
 
-    async fn has_products_table(pool: &PgPool) -> bool {
-        sqlx::query("SELECT id FROM products")
+    #[sqlx::test(migrations = false)]
+    async fn a_panicking_worker_loop_stops_the_server_without_a_shutdown_signal(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        let mut app = App::build(config).await.unwrap();
+        app.worker.alerts = Arc::new(PanickingAlerts);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            app.serve(listener, std::future::pending()),
+        )
+        .await
+        .expect("server did not stop after a worker loop failed");
+        assert_eq!(result.unwrap_err().to_string(), "background worker stopped");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn shutdown_timeout_drops_a_check_that_never_finishes(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        config.shutdown_timeout = Duration::from_millis(100);
+        let mut app = App::build(config).await.unwrap();
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        app.worker.schedule = Arc::new(TestSchedule::one_due());
+        app.worker.alerts = Arc::new(EmptyAlerts);
+        app.worker.prober = Arc::new(StuckProber {
+            started: started.clone(),
+            dropped: dropped.clone(),
+        });
+        app.worker.connectivity = Arc::new(Online);
+        let running = start_app(app).await;
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        running.stop.send(()).unwrap();
+        assert_eq!(
+            running.server.await.unwrap().unwrap_err().to_string(),
+            "shutdown timed out"
+        );
+        tokio::time::timeout(Duration::from_secs(1), dropped.notified())
+            .await
+            .expect("probe task survived the shutdown timeout");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn shutdown_deadline_after_worker_exit_does_not_poll_worker_twice(pool: PgPool) {
+        let mut config = config(&pool);
+        config.shutdown_delay = Duration::ZERO;
+        config.shutdown_timeout = Duration::from_millis(100);
+        let mut app = App::build(config).await.unwrap();
+        app.worker.schedule = Arc::new(TestSchedule::empty());
+        app.worker.alerts = Arc::new(EmptyAlerts);
+        let held = app.pool.acquire().await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(app.serve(listener, async {
+            let _ = stopped.await;
+        }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if status(address, "GET", "/workerz", "").await == 200 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker never beat its heartbeat");
+        stop.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("shutdown did not finish")
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "shutdown timed out");
+        drop(held);
+    }
+
+    async fn has_machines_table(pool: &PgPool) -> bool {
+        sqlx::query("SELECT id FROM machines")
             .execute(pool)
             .await
             .is_ok()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn production_startup_warns_once_about_missing_trusted_proxies(pool: PgPool) {
+        use tracing::instrument::WithSubscriber;
+
+        let cases = [
+            (Environment::Production, false, 1),
+            (Environment::Production, true, 0),
+            (Environment::Development, false, 0),
+        ];
+        for (environment, configured, count) in cases {
+            let logs = crate::test_logs::Capture::default();
+            let mut config = Config {
+                environment,
+                run_migration: false,
+                ..config(&pool)
+            };
+            if configured {
+                config
+                    .auth
+                    .trusted_proxies
+                    .push("127.0.0.1/32".parse().unwrap());
+            }
+            App::build(config)
+                .with_subscriber(logs.subscriber())
+                .await
+                .unwrap();
+            assert_eq!(
+                logs.text()
+                    .matches("clients behind a proxy share one rate limit")
+                    .count(),
+                count
+            );
+        }
     }
 
     #[sqlx::test(migrations = false)]
@@ -483,7 +835,7 @@ mod tests {
             ..config(&pool)
         };
         App::build(disabled).await.unwrap();
-        assert!(!has_products_table(&pool).await);
+        assert!(!has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
@@ -494,13 +846,17 @@ mod tests {
             .get_connection_manager_lazy(::redis::aio::ConnectionManagerConfig::new())
             .unwrap();
         let kit = Kit::new(config.auth.clone(), pool.clone(), redis.clone(), None).unwrap();
+        let heartbeat = Heartbeat::default();
+        heartbeat.beat();
         let readiness = ServerReadiness {
             pool: pool.clone(),
             kit: kit.clone(),
             draining: Arc::new(AtomicBool::new(false)),
+            heartbeat,
         };
         let services = Services {
-            product: product_service(&pool, redis, &config),
+            machine: machine_service(&pool),
+            monitor: monitor_service(&pool, Arc::new(HttpProber::new().unwrap())),
         };
         let router = api::router(services, &kit, &config.http, Arc::new(readiness));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -508,6 +864,7 @@ mod tests {
         let server = tokio::spawn(axum::serve(listener, router).into_future());
 
         assert_eq!(status(address, "GET", "/readyz", "").await, 503);
+        assert_eq!(status(address, "GET", "/workerz", "").await, 200);
         server.abort();
         let _ = server.await;
         kit.close().await;
@@ -525,13 +882,13 @@ mod tests {
             ..config(&pool)
         };
         migrate_only(&config).await.unwrap();
-        assert!(has_products_table(&pool).await);
+        assert!(has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
     async fn account_setup_does_not_run_migrations(pool: PgPool) {
         let (account_pool, kit) = account_kit(config(&pool)).await.unwrap();
-        assert!(!has_products_table(&account_pool).await);
+        assert!(!has_machines_table(&account_pool).await);
         kit.close().await;
         account_pool.close().await;
     }
@@ -544,136 +901,406 @@ mod tests {
         };
         let error = App::build(config).await.err().unwrap();
         assert_eq!(error.to_string(), "cannot connect to Redis");
-        assert!(!has_products_table(&pool).await);
+        assert!(!has_machines_table(&pool).await);
     }
 
     #[sqlx::test(migrations = false)]
-    async fn products_are_cached(pool: PgPool) {
-        let running = start(Config {
-            redis: RedisConnection::Url(test_url("TEST_REDIS_URL")),
-            ..config(&pool)
-        })
-        .await;
-        let (email, password) = create_admin(&running).await;
-        let token = login(running.address, &email, &password).await;
-        let created = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&token),
-        )
-        .await;
-        let (_, rest) = created.split_once(r#""id":""#).unwrap();
-        let path = format!("/api/products/{}", &rest[..36]);
-        assert_eq!(
-            send_with_token(running.address, "GET", &path, "", Some(&token))
-                .await
-                .split(' ')
-                .nth(1),
-            Some("200")
-        );
-        // Removed behind the cache's back, so only Redis can still answer.
-        sqlx::query("DELETE FROM products")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            send_with_token(running.address, "GET", &path, "", Some(&token))
-                .await
-                .split(' ')
-                .nth(1),
-            Some("200")
-        );
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn a_registered_user_gets_product_access_after_promotion_without_logging_in_again(
-        pool: PgPool,
-    ) {
+    async fn users_cannot_reach_each_others_machines(pool: PgPool) {
         let mut config = config(&pool);
         config.auth.registration = authkit::Registration::Open;
         let running = start(config).await;
+        let (admin_email, admin_password) = create_admin(&running).await;
+        let admin_token = login(running.address, &admin_email, &admin_password).await;
+
         let email = format!("user-{}@example.test", uuid::Uuid::new_v4());
         let password = random_password();
         let registration =
             format!(r#"{{"name":"Test User","email":"{email}","password":"{password}"}}"#);
         let registered = send(running.address, "POST", "/api/auth/register", &registration).await;
         assert_eq!(registered.split(' ').nth(1), Some("201"), "{registered}");
-        let profile: Value =
-            serde_json::from_str(registered.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let user_id = profile["data"]["id"].as_str().unwrap();
         let user_token = login(running.address, &email, &password).await;
-        let denied = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&user_token),
-        )
-        .await;
-        assert_eq!(denied.split(' ').nth(1), Some("403"), "{denied}");
 
-        let (admin_email, admin_password) = create_admin(&running).await;
-        let admin_token = login(running.address, &admin_email, &admin_password).await;
-        let update = format!(
-            r#"{{"name":"Test User","role_id":"{}"}}"#,
-            authkit::role::ADMIN
+        let admin_machine = create_machine(running.address, &admin_token, "Admin machine").await;
+        let user_machine = create_machine(running.address, &user_token, "User machine").await;
+        let update = r#"{"name":"Changed machine","note":""}"#;
+        for (token, path) in [(&admin_token, &user_machine), (&user_token, &admin_machine)] {
+            for (method, body) in [("GET", ""), ("PUT", update), ("DELETE", "")] {
+                let response =
+                    send_with_token(running.address, method, path, body, Some(token)).await;
+                assert_eq!(response.split(' ').nth(1), Some("404"), "{method} {path}");
+            }
+        }
+        assert_eq!(
+            send_with_token(
+                running.address,
+                "GET",
+                &admin_machine,
+                "",
+                Some(&admin_token)
+            )
+            .await
+            .split(' ')
+            .nth(1),
+            Some("200")
         );
-        let promoted = send_with_token(
-            running.address,
-            "PUT",
-            &format!("/api/users/{user_id}"),
-            &update,
-            Some(&admin_token),
-        )
-        .await;
-        assert_eq!(promoted.split(' ').nth(1), Some("200"), "{promoted}");
-
-        let allowed = send_with_token(
-            running.address,
-            "POST",
-            "/api/products",
-            PRODUCT,
-            Some(&user_token),
-        )
-        .await;
-        assert_eq!(allowed.split(' ').nth(1), Some("201"), "{allowed}");
+        assert_eq!(
+            send_with_token(running.address, "GET", &user_machine, "", Some(&user_token))
+                .await
+                .split(' ')
+                .nth(1),
+            Some("200")
+        );
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
     }
 
     #[sqlx::test(migrations = false)]
-    async fn registration_otp_is_received_through_mailpit(pool: PgPool) {
+    async fn users_cannot_reach_each_others_monitors(pool: PgPool) {
         let mut config = config(&pool);
-        config.auth.registration = authkit::Registration::OpenWithOtp;
-        config.auth.password_reset_url = Some("http://localhost:3000/reset-password".to_owned());
-        config.smtp = Some(SmtpOptions {
-            host: "127.0.0.1".to_owned(),
-            port: 11025,
-            username: None,
-            password: None,
-            from: "Starter Kit <no-reply@example.test>".to_owned(),
-            tls: authkit::SmtpTls::None,
-            app_name: config.app_name.clone(),
-        });
+        config.auth.registration = authkit::Registration::Open;
         let running = start(config).await;
-        let email = format!("otp-{}@example.test", uuid::Uuid::new_v4());
-        let request = format!(r#"{{"email":"{email}"}}"#);
-        assert_eq!(
-            status(running.address, "POST", "/api/auth/register/otp", &request).await,
-            200
-        );
-        let otp = mailpit_otp(&test_url("TEST_MAILPIT_URL"), &email).await;
+        let (admin_email, admin_password) = create_admin(&running).await;
+        let admin_token = login(running.address, &admin_email, &admin_password).await;
+
+        let email = format!("user-{}@example.test", uuid::Uuid::new_v4());
         let password = random_password();
-        let registration = format!(
-            r#"{{"name":"OTP User","email":"{email}","password":"{password}","otp":"{otp}"}}"#
-        );
+        let registration =
+            format!(r#"{{"name":"Test User","email":"{email}","password":"{password}"}}"#);
         let registered = send(running.address, "POST", "/api/auth/register", &registration).await;
-        assert_eq!(registered.split(' ').nth(1), Some("201"), "{registered}");
-        let token = login(running.address, &email, &password).await;
-        assert!(!token.is_empty());
+        assert_eq!(registered.split(' ').nth(1), Some("201"));
+        let user_token = login(running.address, &email, &password).await;
+
+        let admin_machine = create_machine(running.address, &admin_token, "Admin machine").await;
+        let user_machine = create_machine(running.address, &user_token, "User machine").await;
+        let admin_monitor = create_monitor(
+            running.address,
+            &admin_token,
+            &admin_machine,
+            "Admin monitor",
+        )
+        .await;
+        let user_monitor =
+            create_monitor(running.address, &user_token, &user_machine, "User monitor").await;
+        let update =
+            r#"{"name":"Changed monitor","url":"https://example.test/","expected_status":null}"#;
+
+        for (token, path) in [(&admin_token, &user_monitor), (&user_token, &admin_monitor)] {
+            let id = path.rsplit('/').next().unwrap();
+            let routes = [
+                ("GET", path.as_str(), ""),
+                ("PUT", path.as_str(), update),
+                ("DELETE", path.as_str(), ""),
+                ("POST", &format!("{path}/pause"), ""),
+                ("POST", &format!("{path}/resume"), ""),
+                ("GET", &format!("{path}/checks"), ""),
+                ("GET", &format!("{path}/incidents"), ""),
+            ];
+            for (method, route, body) in routes {
+                let response =
+                    send_with_token(running.address, method, route, body, Some(token)).await;
+                assert_eq!(
+                    response.split(' ').nth(1),
+                    Some("404"),
+                    "{method} monitor {id}"
+                );
+            }
+        }
+
+        let admin_machine_id = admin_machine.rsplit('/').next().unwrap();
+        let user_machine_id = user_machine.rsplit('/').next().unwrap();
+        for (token, foreign_machine_id) in [
+            (&admin_token, user_machine_id),
+            (&user_token, admin_machine_id),
+        ] {
+            let body = format!(
+                r#"{{"machine_id":"{foreign_machine_id}","name":"Foreign monitor","url":"https://example.test/"}}"#
+            );
+            let response =
+                send_with_token(running.address, "POST", "/api/monitors", &body, Some(token)).await;
+            assert_eq!(response.split(' ').nth(1), Some("404"));
+            let response_body: Value =
+                serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(response_body["error"][0]["message"], "Server not found");
+        }
+
         running.stop.send(()).unwrap();
         running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn password_reset_flow_uses_mailpit_and_consumes_the_token(pool: PgPool) {
+        let running = start(config(&pool)).await;
+        let (email, _) = create_admin(&running).await;
+        let request = format!(r#"{{"email":"{email}"}}"#);
+        assert_eq!(
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/forgot",
+                &request
+            )
+            .await,
+            200
+        );
+        let (subject, message) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert_eq!(subject, "Atur password akun Keelwatch kamu");
+        let token = message
+            .lines()
+            .find_map(|line| line.strip_prefix("http://localhost:8090/reset-password?token="))
+            .map(str::to_owned);
+        assert!(
+            token.as_ref().is_some_and(|token| !token.is_empty()),
+            "password reset link token is missing"
+        );
+        assert!(message.contains("Tautan ini berlaku selama 15 menit."));
+        assert!(message.contains("Abaikan email ini jika kamu tidak merasa memintanya"));
+        let token = token.unwrap();
+        let password = random_password();
+        let request = format!(r#"{{"token":"{token}","password":"{password}"}}"#);
+        assert_eq!(
+            status(
+                running.address,
+                "POST",
+                "/api/auth/password/reset",
+                &request
+            )
+            .await,
+            200
+        );
+        let _ = login(running.address, &email, &password).await;
+
+        let second_request = format!(
+            r#"{{"token":"{token}","password":"{}"}}"#,
+            random_password()
+        );
+        let rejected = send(
+            running.address,
+            "POST",
+            "/api/auth/password/reset",
+            &second_request,
+        )
+        .await;
+        assert_eq!(rejected.split(' ').nth(1), Some("400"));
+        let body: Value = serde_json::from_str(rejected.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["error"][0]["code"], "invalid_token");
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_dead_service_sends_one_email(pool: PgPool) {
+        let running = start_real(config(&pool)).await;
+        let (email, password) = create_admin(&running).await;
+        let token = login(running.address, &email, &password).await;
+        let machine = create_machine(running.address, &token, "Test machine").await;
+        let machine_id = machine.rsplit('/').next().unwrap();
+        let owner_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let rejected = send_with_token(
+            running.address,
+            "POST",
+            "/api/monitors",
+            &format!(
+                r#"{{"machine_id":"{machine_id}","name":"Loopback","url":"http://127.0.0.1:1/"}}"#
+            ),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(rejected.split(' ').nth(1), Some("400"));
+
+        let monitor_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO monitors (id, owner_id, machine_id, name, url, next_check_at)
+             VALUES ($1, $2, $3, 'Loopback', 'http://127.0.0.1:1/', now() - interval '1 second')",
+        )
+        .bind(monitor_id)
+        .bind(owner_id)
+        .bind(machine_id.parse::<uuid::Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let failures: i32 =
+                    sqlx::query_scalar("SELECT consecutive_failures FROM monitors WHERE id = $1")
+                        .bind(monitor_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                if failures == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query("UPDATE monitors SET next_check_at = now() WHERE id = $1")
+            .bind(monitor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state: String = sqlx::query_scalar("SELECT state FROM monitors WHERE id = $1")
+                    .bind(monitor_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                if state == "down" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE alerts SET created_at = now() - interval '61 seconds', next_attempt_at = now()
+             WHERE owner_id = $1 AND sent_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let response = send_with_token(
+            running.address,
+            "GET",
+            &format!("/api/monitors/{monitor_id}"),
+            "",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(response.split(' ').nth(1), Some("200"), "{response}");
+        let response: Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(response["data"]["state"], "down");
+
+        let (subject, message) = mailpit_message(&test_url("TEST_MAILPIT_URL"), &email).await;
+        assert!(subject.starts_with("Mati: Loopback di Test machine"));
+        assert!(!message.contains("127.0.0.1:1"));
+        let client = infra::http::client_builder().unwrap().build().unwrap();
+        let summary: Value = client
+            .get(format!("{}/api/v1/search", test_url("TEST_MAILPIT_URL")))
+            .query(&[("query", format!("to:{email}"))])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(summary["messages"].as_array().unwrap().len(), 1);
+        let sent: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM alerts WHERE owner_id = $1 AND sent_at IS NOT NULL)",
+        )
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(sent);
+
+        running.stop.send(()).unwrap();
+        running.server.await.unwrap().unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore]
+    async fn a_thousand_timeouts_fit_in_a_minute(pool: PgPool) {
+        authkit::migrate(&pool).await.unwrap();
+        database::migrate(&pool).await.unwrap();
+        let (account_pool, kit) = account_kit(config(&pool)).await.unwrap();
+        let email = format!("capacity-{}@example.test", uuid::Uuid::new_v4());
+        let password = random_password();
+        kit.create_superadmin("Capacity test", &email, &password)
+            .await
+            .unwrap();
+        let owner_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        kit.close().await;
+        account_pool.close().await;
+
+        let machine_id = uuid::Uuid::now_v7();
+        sqlx::query("INSERT INTO machines (id, owner_id, name) VALUES ($1, $2, 'Capacity test')")
+            .bind(machine_id)
+            .bind(owner_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let monitor_ids = (0..1_000).map(|_| uuid::Uuid::now_v7()).collect::<Vec<_>>();
+        sqlx::query(
+            "INSERT INTO monitors (id, owner_id, machine_id, name, url)
+             SELECT id, $2, $3, id::text, 'https://capacity.example.test/'
+             FROM unnest($1::uuid[]) AS ids(id)",
+        )
+        .bind(&monitor_ids)
+        .bind(owner_id)
+        .bind(machine_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let database_url = test_url("DATABASE_URL");
+        let (server, _) = database_url.rsplit_once('/').unwrap();
+        let database_name = pool.connect_options().get_database().unwrap().to_owned();
+        let worker_pool = database::connect(&DatabaseOptions {
+            connection: DatabaseConnection::Url(format!("{server}/{database_name}")),
+            max_connections: 10,
+            acquire_timeout: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+        let mail = Arc::new(
+            SmtpSender::new(SmtpSettings {
+                host: "127.0.0.1".to_owned(),
+                port: 11026,
+                username: None,
+                password: None,
+                from: "Keelwatch <no-reply@example.test>".to_owned(),
+                tls: SmtpTls::None,
+            })
+            .unwrap(),
+        );
+        let parts = WorkerParts {
+            schedule: Arc::new(PgScheduleRepository::new(worker_pool.clone())),
+            alerts: Arc::new(PgAlertRepository::new(worker_pool.clone())),
+            prober: Arc::new(CapacityProber),
+            connectivity: Arc::new(Online),
+            mail,
+            concurrency: 200,
+        };
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(crate::worker::run(parts, Heartbeat::default(), receiver));
+        let started = std::time::Instant::now();
+        loop {
+            let checked: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT monitor_id) FROM checks WHERE monitor_id = ANY($1)",
+            )
+            .bind(&monitor_ids)
+            .fetch_one(&worker_pool)
+            .await
+            .unwrap();
+            if checked == 1_000 {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "only {checked} checks completed"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(60));
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        worker_pool.close().await;
+        eprintln!("a_thousand_timeouts_fit_in_a_minute: {elapsed:?}");
     }
 }

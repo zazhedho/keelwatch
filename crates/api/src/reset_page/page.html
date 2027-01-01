@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Atur ulang password — Keelwatch</title>
+    <script src="/reset-password/page.js"></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="brand">Keelwatch</header>
+      <main class="panel" aria-labelledby="page-title">
+        <h1 id="page-title">Atur ulang password</h1>
+        <p id="page-intro" class="intro">Buat password baru untuk akun Keelwatch kamu.</p>
+        <p id="state-message" class="notice" role="status" aria-live="polite" tabindex="-1"></p>
+        <noscript>JavaScript diperlukan untuk mengatur ulang password. Aktifkan JavaScript lalu buka kembali tautan ini.</noscript>
+        <form id="reset-form" novalidate>
+          <div class="field">
+            <label for="new-password">Password baru</label>
+            <input
+              id="new-password"
+              name="password"
+              type="password"
+              autocomplete="new-password"
+              aria-describedby="password-hint password-error"
+              aria-invalid="false"
+            >
+            <ul id="password-hint" class="hint">
+              <li>Gunakan 8–64 karakter.</li>
+              <li>Tambahkan sedikitnya satu huruf kecil (a–z), satu huruf besar (A–Z), satu angka (0–9), dan satu simbol.</li>
+              <li>Jangan gunakan nama lengkap, bagian nama yang terdiri dari 3 karakter atau lebih, atau bagian alamat email sebelum @ yang terdiri dari 3 karakter atau lebih.</li>
+              <li>Hindari tiga huruf atau angka naik atau turun berurutan, serta tiga angka sama berturut-turut.</li>
+              <li>Password baru harus berbeda dari password saat ini.</li>
+            </ul>
+            <p id="password-error" class="field-error" aria-live="polite"></p>
+          </div>
+          <div class="field">
+            <label for="confirm-password">Ulangi password</label>
+            <input
+              id="confirm-password"
+              name="password_confirmation"
+              type="password"
+              autocomplete="new-password"
+              aria-describedby="confirmation-error"
+              aria-invalid="false"
+            >
+            <p id="confirmation-error" class="field-error" aria-live="polite"></p>
+          </div>
+          <button id="toggle-password" class="toggle" type="button" aria-controls="new-password confirm-password" aria-pressed="false">Tampilkan password</button>
+          <div class="form-actions">
+            <button id="submit-button" class="submit" type="submit">Simpan password baru</button>
+          </div>
+        </form>
+      </main>
+    </div>
+  </body>
+</html>

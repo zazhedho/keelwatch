@@ -1,7 +1,7 @@
 # Adding a module
 
 A module is a folder with the same name in `domain`, `infra` and `api`. This guide uses `order`; copy the shape of
-`product` and keep only what your module needs. Work from the inside out, tests first.
+`machine` and keep only what your module needs. Work from the inside out, tests first.
 
 ## 1. Domain: `crates/domain/src/order/`
 
@@ -59,12 +59,13 @@ reaches the handler. Keep the permission definitions in the module migration; th
 
 ## 4. Wiring: `crates/server/src/app.rs`
 
-Build the repository and the service in a small function, as `product_service` does, and set the new `Services` field.
+Build the repository and the service in a small function, as `machine_service` does, and set the new `Services` field.
 Settings, if any, go in `config.rs` with a test, and in `.env.example`.
 
 ## 5. Finish
 
-Add `docs/modules/order.md` and requests in the Postman collection, then run `make lint && make test && make sqlx-check`.
+Add `docs/modules/order.md` and requests to the [Keelwatch Postman collection](postman/keelwatch.postman_collection.json),
+then run `make lint && make test && make sqlx-check`.
 
 ## Shared files
 
@@ -80,20 +81,19 @@ A helper moves to a `shared` folder when a second module needs it, not before.
 
 ## Using another module's data
 
-Modules never import each other. When `order` needs a product's price, declare a trait for exactly that in `order`:
+Modules never import each other. When `order` needs an item's price, declare a trait for exactly that in `order`:
 
 ```rust
 #[async_trait]
-pub trait ProductPrices: Send + Sync {
-    async fn price(&self, product_id: Uuid) -> Result<Option<i64>, OrderError>;
+pub trait ItemPrices: Send + Sync {
+    async fn price(&self, item_id: Uuid) -> Result<Option<i64>, OrderError>;
 }
 ```
 
-Implement it in `crates/infra/src/order/` with a query, or in `server` on top of `ProductService`, and pass it to
-`OrderService::new`.
+Implement it in `crates/infra/src/order/` with a query, or in `server` on top of the owning module's service, and pass it
+to `OrderService::new`.
 
 ## When to cache
 
 Start without a cache. Add one when the same rows are read far more often than they change and slightly old data is
-acceptable. Copy `crates/infra/src/product/cached.rs`: it wraps the repository, so neither the service nor the handlers
-change. Its limits are described in [product](modules/product.md#cache).
+acceptable. Keep the cache behind the repository so the service and handlers do not change.

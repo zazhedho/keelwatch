@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 domain.workspace = true
+lettre.workspace = true
+reqwest.workspace = true
 redis = { workspace = true, features = [
     "connection-manager",
     "tls-rustls-webpki-roots",
@@ -15,6 +17,7 @@ redis = { workspace = true, features = [
 ] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+rustls.workspace = true
 sqlx = { workspace = true, features = [
     "macros",
     "migrate",
@@ -26,9 +29,11 @@ sqlx = { workspace = true, features = [
 ] }
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+url.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 authkit.workspace = true

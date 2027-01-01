@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO incidents (id, monitor_id, started_at, error_kind)\n             VALUES ($1, $2, now() - interval '2 minutes', 'timeout')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cc97bf138d4640f53dfd7d1529cc20db577fcab990253f818661f51962c3cf3f"
+}

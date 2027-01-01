@@ -1,2 +1,3 @@
-pub mod product;
+pub mod machine;
+pub mod monitor;
 pub mod shared;

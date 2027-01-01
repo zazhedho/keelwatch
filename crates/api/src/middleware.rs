@@ -13,7 +13,7 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use crate::error::ApiError;
-use crate::health::{HEALTHCHECK, READYZ};
+use crate::health::{HEALTHCHECK, READYZ, WORKERZ};
 use crate::response::REQUEST_ID;
 
 const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
@@ -105,7 +105,7 @@ fn log(id: Uuid, method: &Method, path: &str, status: StatusCode, elapsed: Durat
         request_event!(error);
     } else if status.is_client_error() {
         request_event!(warn);
-    } else if path == HEALTHCHECK || path == READYZ {
+    } else if path == HEALTHCHECK || path == READYZ || path == WORKERZ {
         request_event!(debug);
     } else {
         request_event!(info);
@@ -270,6 +270,48 @@ mod tests {
             assert_error(&reply, 500, message, "internal_server_error");
             assert!(!reply.body.to_string().contains("s3cret"));
         }
+    }
+
+    #[tokio::test]
+    async fn access_log_does_not_include_the_query_string() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for LogWriter {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer_output = Arc::clone(&output);
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(Arc::clone(&writer_output)))
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        let app = crate::testing::router_as(crate::testing::services(), None);
+        let token = "fake-reset-token-marker";
+        let reply =
+            crate::testing::send(&app, get(&format!("/reset-password?token={token}"))).await;
+        assert_eq!(reply.status, StatusCode::OK);
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(!logs.contains("fake-reset-token-marker"));
+        assert!(
+            logs.contains("/reset-password"),
+            "captured {} log bytes",
+            logs.len()
+        );
     }
 
     fn from_origin(method: &str, origin: &str) -> axum::extract::Request {

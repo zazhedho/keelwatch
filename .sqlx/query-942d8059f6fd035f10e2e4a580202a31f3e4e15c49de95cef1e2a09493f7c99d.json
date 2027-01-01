@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE monitors\n             SET state = $2, paused = $3, consecutive_failures = 2,\n                 first_failure_at = now() - interval '60 seconds'\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "942d8059f6fd035f10e2e4a580202a31f3e4e15c49de95cef1e2a09493f7c99d"
+}
