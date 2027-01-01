@@ -2,14 +2,14 @@
 
 Keelwatch checks public HTTP and HTTPS services once a minute. It keeps check and incident history and emails the
 service owner when a monitor goes down or recovers. Accounts are invite-only. The server is Rust; the desktop app is
-React inside Tauri.
+React inside Tauri, and `web/` is the browser version of the same interface.
 
 Stage 1 monitors endpoints only. It does not connect to customer servers or change their configuration.
 
 ## Run locally
 
 Install stable Rust from [`rust-toolchain.toml`](rust-toolchain.toml), Docker, `jq`, and Node `26.15.1` from
-[`desktop/.nvmrc`](desktop/.nvmrc).
+[`desktop/.nvmrc`](desktop/.nvmrc) and [`web/.nvmrc`](web/.nvmrc).
 
 Copy the example configuration, generate a JWT secret, and paste it into `JWT_SECRET` in `.env`:
 
@@ -41,6 +41,15 @@ npm ci
 npm run tauri dev
 ```
 
+For the browser interface, start the web development server in another terminal. It proxies API and password-reset
+requests to the local server while keeping the browser origin at `http://localhost:1420`:
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
 ## Invite people and manage your account
 
 Sign in with the first administrator, open **Settings**, then choose **Users** and **Invite user** with a name and email address.
@@ -66,7 +75,8 @@ individual fields. Redis must be version 6.2 or newer. The server requires Postg
 becomes unavailable, `/readyz` and signed-in routes return 503.
 
 `JWT_SECRET` must have at least 32 characters. `SMTP_HOST`, `SMTP_FROM`, and `PASSWORD_RESET_URL` are required even when
-registration is closed. Registration defaults to closed. To open it, set `REGISTRATION_ENABLED=true` and
+registration is closed. Browser sign-in also requires `WEB_DIR` and `WEB_ORIGIN`; see the [web guide](docs/modules/web.md).
+Registration defaults to closed. To open it, set `REGISTRATION_ENABLED=true` and
 `REGISTER_OTP_ENABLED=false`. SMTP credentials are optional and must be set as a pair. The SMTP port defaults to 587 and
 TLS defaults to `starttls`; local `.env.example` selects Mailpit and `none` for development.
 
@@ -103,6 +113,7 @@ crates/api/          routes and response shapes
 crates/server/       configuration, startup, and worker
 desktop/src/         React interface
 desktop/src-tauri/   Tauri commands and API client; separate Cargo workspace
+web/                 browser React interface
 docs/modules/        module and desktop guides
 docs/postman/        Postman collection
 deploy/              VPS Compose and nginx examples
@@ -119,4 +130,4 @@ do not depend on each other. Modules do not import each other; `server` wires th
   first.
 
 See the [desktop guide](docs/modules/desktop.md), [machine module](docs/modules/machine.md), [monitor module](docs/modules/monitor.md),
-and [Postman collection](docs/postman/keelwatch.postman_collection.json).
+the [web guide](docs/modules/web.md), and [Postman collection](docs/postman/keelwatch.postman_collection.json).

@@ -56,6 +56,7 @@ SMTP_PORT=587
 SMTP_FROM='Keelwatch <no-reply@example.com>'
 SMTP_TLS=starttls
 PASSWORD_RESET_URL=https://keelwatch.imyourz.com/reset-password
+WEB_ORIGIN=https://keelwatch.imyourz.com
 TRUSTED_PROXIES=172.30.250.1
 ```
 
@@ -177,7 +178,9 @@ The configured ranges are a snapshot from [Cloudflare's official IP list](https:
 [official IP API](https://api.cloudflare.com/client/v4/ips). Recheck both IPv4 and IPv6 lists there when changing the
 example; update all `set_real_ip_from` lines, run `sudo nginx -t`, and reload nginx.
 
-The `/api/` limit is 20 requests per second per restored client IP, with a burst of 60. The desktop app loads several
+The `/api/` limit is 20 requests per second per restored client IP, with a burst of 60. Set `WEB_ORIGIN` to the exact
+public HTTPS origin with no path. Do not cache `/api/` responses in a proxy: they include private account data and
+browser sign-in sets a session cookie. The desktop app loads several
 lists every 30 seconds, so this leaves room for a normal refresh. Excess requests get JSON in the API error shape with
 code `too_many_requests`; the desktop displays “Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.” An HTML
 429 page would be treated as an unreachable server.

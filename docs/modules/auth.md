@@ -13,6 +13,7 @@ README for token rules, payloads, error envelopes and guard behavior.
 | `JWT_SECRET` | Required signing secret; at least 32 characters. |
 | `REGISTRATION_ENABLED`, `REGISTER_OTP_ENABLED` | Registration defaults to `false`; OTP defaults to `true` but email OTP is disabled. Set registration to `true` and OTP to `false` to open registration. Setting both to `true` is a startup error. |
 | `PASSWORD_RESET_URL` | Required frontend URL used in reset messages. |
+| `WEB_ORIGIN` | Optional exact browser app origin; enables cookie-based browser sign-in. Production must use the HTTPS origin with no path. |
 | `SMTP_HOST`, `SMTP_FROM` | Required SMTP server and sender address. Compose uses Mailpit on `127.0.0.1:11026` for local development. |
 | `SMTP_PORT`, `SMTP_TLS` | Optional SMTP settings; default to port `587` and `starttls`. |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional SMTP credentials; set both or leave both empty. |
@@ -46,6 +47,7 @@ Authentication API routes use the `/api` prefix. Machine routes require a signed
 | `POST /api/auth/register/otp` | Public; enabled with OTP registration. |
 | `POST /api/auth/register` | Public; registration must be enabled. |
 | `POST /api/auth/login` | Public. |
+| `POST /api/auth/web/login` | Public; signs the browser in with an `HttpOnly` cookie. |
 | `POST /api/auth/refresh` | Public; requires a refresh token. |
 | `POST /api/auth/password/forgot` | Public; requires a configured mailer. |
 | `POST /api/auth/password/reset` | Public; requires a configured mailer. |

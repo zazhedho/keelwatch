@@ -50,6 +50,9 @@ impl WebFiles {
         let files = Router::new()
             .route("/assets/{*path}", get_service(files.clone()))
             .route("/icon-192.png", get_service(files.clone()))
+            .route("/icon-512.png", get_service(files.clone()))
+            .route("/apple-touch-icon.png", get_service(files.clone()))
+            .route("/favicon.png", get_service(files.clone()))
             .route("/manifest.webmanifest", get_service(files))
             .route_layer(from_fn_with_state(self.directory, static_file));
         pages.merge(files)
@@ -148,6 +151,9 @@ mod tests {
             fs::write(dir.0.join("index.html"), INDEX).unwrap();
             fs::write(dir.0.join("assets/app-abc.js"), "export {};").unwrap();
             fs::write(dir.0.join("icon-192.png"), "icon").unwrap();
+            fs::write(dir.0.join("icon-512.png"), "icon-large").unwrap();
+            fs::write(dir.0.join("apple-touch-icon.png"), "apple-icon").unwrap();
+            fs::write(dir.0.join("favicon.png"), "favicon").unwrap();
             fs::write(dir.0.join("manifest.webmanifest"), "{}").unwrap();
             dir
         }
@@ -227,6 +233,9 @@ mod tests {
         let app = app(&dir.0);
         for (path, content_type, body) in [
             ("/icon-192.png", "image/png", "icon"),
+            ("/icon-512.png", "image/png", "icon-large"),
+            ("/apple-touch-icon.png", "image/png", "apple-icon"),
+            ("/favicon.png", "image/png", "favicon"),
             ("/manifest.webmanifest", "application/manifest+json", "{}"),
         ] {
             let reply = send(&app, get(path)).await;

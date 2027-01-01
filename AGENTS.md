@@ -10,8 +10,10 @@ A Rust HTTP service and macOS desktop app for monitoring users' services. Read `
   each other. Only `crates/server` reads the environment. Modules do not import each other.
 - `api` may use `authkit` for guards and `Scope`; `infra` may use it only as a dev-dependency, and `domain` must never
   depend on it.
-- `desktop/src` is the React interface. `desktop/src-tauri` is a separate Cargo workspace and owns API calls and
-  credentials. React calls Tauri commands; it must not hold tokens or call the server directly.
+- `desktop/src` is the React interface for the Tauri app. `desktop/src-tauri` is a separate Cargo workspace and owns API
+  calls and credentials. React calls Tauri commands; it must not hold tokens or call the server directly.
+- `web/` is the browser React app. It calls the same server with same-origin `fetch`; it never holds a token. Its session
+  exists only in the server's `HttpOnly` cookie.
 - Desktop dependency changes keep `desktop/package-lock.json` and `desktop/src-tauri/Cargo.lock` current. Use `npm ci`
   in `desktop` and run `make desktop-check` from the repository root. Desktop support targets macOS on Apple Silicon.
 - **Never weaken a guard to make code pass:** `crates/server/tests/architecture.rs`, the lints in `Cargo.toml`,
