@@ -19,7 +19,6 @@ export const en = {
     session: "Loading session…",
     account: "Loading account…",
     accountFailed: "Your account could not be loaded.",
-    unreadable: "The saved session can't be read.",
   },
   login: {
     title: "Sign in",

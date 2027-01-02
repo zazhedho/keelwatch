@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { parsePath, pathOf, type Page } from "./route";
+import { navigate, parsePath, pathOf, subscribe, type Page } from "./route";
+
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+  vi.restoreAllMocks();
+});
 
 describe("page addresses", () => {
   const pages: [string, Page][] = [
@@ -22,5 +27,23 @@ describe("page addresses", () => {
 
   it.each(pages)("accepts a trailing slash for %s", (path, page) => {
     expect(parsePath(`${path}/`)).toEqual(page);
+  });
+
+  it("scrolls to top on replacement navigation", () => {
+    window.history.replaceState(null, "", "/settings");
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    const unsubscribe = subscribe(() => undefined);
+    navigate({ name: "overview" }, { replace: true });
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    unsubscribe();
+  });
+
+  it("corrects an unknown address without scrolling", () => {
+    window.history.replaceState(null, "", "/unknown");
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    const unsubscribe = subscribe(() => undefined);
+    expect(window.location.pathname).toBe("/");
+    expect(scrollTo).not.toHaveBeenCalled();
+    unsubscribe();
   });
 });

@@ -37,7 +37,7 @@ export function toAppError(value: unknown): AppError {
 
 function isEnvelope(value: unknown, response: Response): value is Record<string, unknown> {
   const envelope = record(value);
-  if (!envelope || typeof envelope.log_id !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(envelope.log_id)) return false;
+  if (!envelope || typeof envelope.log_id !== "string" || !/^(?:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{32})$/i.test(envelope.log_id)) return false;
   if (envelope.code !== response.status || envelope.status !== response.ok || typeof envelope.message !== "string") return false;
   if (envelope.error !== undefined && (!Array.isArray(envelope.error) || envelope.error.some((item) => {
     const detail = record(item);
@@ -82,8 +82,7 @@ export const api = {
       return "signed_in";
     } catch (error) {
       if (error instanceof AppError && error.kind === "signed_out") return "signed_out";
-      if (error instanceof AppError && error.kind === "offline") return "signed_in";
-      throw error;
+      return "signed_in";
     }
   },
   login: async (email: string, password: string) => {

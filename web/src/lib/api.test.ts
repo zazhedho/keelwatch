@@ -32,6 +32,11 @@ describe("browser API", () => {
     await expect(api.request("POST", "/api/machines", {})).rejects.toMatchObject({ kind: "api", status: 413, errors: [{ code: "payload_too_large" }] });
   });
 
+  it("accepts nginx's 32-hex request id on a rate-limit reply", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"log_id":"c44082e0e6bfc23acb9c2ab45c9f3e8e","code":429,"status":false,"message":"Too many requests","error":[{"code":"too_many_requests","message":"Please wait and try again shortly."}]}', { status: 429 })));
+    await expect(api.request("GET", "/api/machines")).rejects.toMatchObject({ kind: "api", status: 429, errors: [{ code: "too_many_requests" }] });
+  });
+
   it("maps network failures and the 30 second timeout to offline", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
     await expect(api.request("GET", "/api/machines")).rejects.toMatchObject({ kind: "offline" });
@@ -59,6 +64,10 @@ describe("browser API", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(failure(401, "signed_out")));
     await expect(api.sessionState()).resolves.toBe("signed_out");
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
+    await expect(api.sessionState()).resolves.toBe("signed_in");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(failure(500, "internal_error")));
+    await expect(api.sessionState()).resolves.toBe("signed_in");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(failure(429, "too_many_requests")));
     await expect(api.sessionState()).resolves.toBe("signed_in");
   });
 

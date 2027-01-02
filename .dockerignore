@@ -6,6 +6,8 @@
 .superpowers
 .env
 .env.*
+**/.env
+**/.env.*
 **/*.pem
 **/*.key
 docs

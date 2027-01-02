@@ -9,7 +9,7 @@ import { Machine, MachineFormDialog } from "./pages/Machine";
 import { Monitor, MonitorFormDialog } from "./pages/Monitor";
 import { Overview } from "./pages/Overview";
 import { Settings } from "./pages/Settings";
-import { api, AppError } from "./lib/api";
+import { api } from "./lib/api";
 import { isLanguage, LanguageProvider, pickedLanguage, useText, type Text } from "./lib/i18n";
 import { createQueryClient, getData, languageSave, SessionGate } from "./lib/queries";
 import { navigate, usePage, type Page } from "./lib/route";
@@ -27,7 +27,6 @@ function AppContent({ gate }: { gate: SessionGate }) {
   const page = usePage();
   const [forcedOut, setForcedOut] = useState(false);
   const [signedInAfterLogin, setSignedInAfterLogin] = useState(false);
-  const [sessionRecoveryOpen, setSessionRecoveryOpen] = useState(false);
   const session = useQuery({
     queryKey: ["session"],
     queryFn: () => gate.run(() => api.sessionState()),
@@ -52,15 +51,10 @@ function AppContent({ gate }: { gate: SessionGate }) {
     gate.authenticate();
     queryClient.clear();
     setSignedInAfterLogin(true);
-    setSessionRecoveryOpen(false);
     setForcedOut(false);
   };
-  const unreadableSession = session.error instanceof AppError && session.error.kind === "internal" && !session.data;
-  if (!forcedOut && !signedInAfterLogin && unreadableSession && !sessionRecoveryOpen) {
-    return <main className="startup error-page"><h1 tabIndex={-1}>{t.startup.unreadable}</h1><button className="button" type="button" onClick={() => void session.refetch()}>{t.common.retry}</button><button className="text-button" type="button" onClick={() => setSessionRecoveryOpen(true)}>{t.login.submit}</button></main>;
-  }
-  if (forcedOut || (!signedInAfterLogin && (session.data === "signed_out" || (session.error && !session.data)))) {
-    return <Login gate={gate} onAuthenticated={authenticated} onLanguage={(language) => { setLanguage(language); pickedLanguage.set(language); }} startupOffline={!!session.error && session.error instanceof Error && "kind" in session.error && session.error.kind === "offline"} />;
+  if (forcedOut || (!signedInAfterLogin && session.data === "signed_out")) {
+    return <Login gate={gate} onAuthenticated={authenticated} onLanguage={(language) => { setLanguage(language); pickedLanguage.set(language); }} />;
   }
   if (!signedInAfterLogin && (session.isPending || session.data !== "signed_in")) return <main className="startup"><p>{t.startup.session}</p></main>;
   return <AuthenticatedApp gate={gate} page={page} />;
@@ -144,16 +138,16 @@ function AuthenticatedApp({ gate, page }: { gate: SessionGate; page: Page }) {
       </div>
       {content}
     </AppShell>
-    {addingMachine && <MachineFormDialog gate={gate} initial={null} onClose={() => setAddingMachine(false)} onSaved={(machine: MachineRecord) => {
+    {addingMachine && <MachineFormDialog gate={gate} initial={null} onClose={() => setAddingMachine(false)} onSaved={(machine: MachineRecord, shouldNavigate) => {
       setAddingMachine(false);
-      navigate({ name: "machine", id: machine.id });
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
+      if (shouldNavigate) navigate({ name: "machine", id: machine.id });
     }} />}
-    {addingMonitorTo && <MonitorFormDialog gate={gate} machineId={addingMonitorTo} initial={null} onClose={() => setAddingMonitorTo(null)} onSaved={(monitor: MonitorRecord) => {
+    {addingMonitorTo && <MonitorFormDialog gate={gate} machineId={addingMonitorTo} initial={null} onClose={() => setAddingMonitorTo(null)} onSaved={(monitor: MonitorRecord, shouldNavigate) => {
       setAddingMonitorTo(null);
-      navigate({ name: "monitor", id: monitor.id });
       void queryClient.invalidateQueries({ queryKey: ["monitors"] });
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
+      if (shouldNavigate) navigate({ name: "monitor", id: monitor.id });
     }} />}
   </>;
 }

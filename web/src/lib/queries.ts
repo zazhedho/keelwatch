@@ -27,16 +27,20 @@ export class SessionGate {
 
   async run<T>(operation: () => Promise<T>): Promise<T> {
     const generation = this.generation;
-    try {
-      const value = await operation();
-      if (generation !== this.generation) throw new AppError("internal");
-      return value;
-    } catch (error) {
-      if (generation !== this.generation) throw new AppError("internal");
-      const appError = toAppError(error);
-      if (appError.kind === "signed_out") this.expire();
-      throw appError;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const value = await operation();
+        if (generation !== this.generation) throw new AppError("internal");
+        return value;
+      } catch (error) {
+        if (generation !== this.generation) throw new AppError("internal");
+        const appError = toAppError(error);
+        if (appError.kind === "signed_out" && attempt === 0) continue;
+        if (appError.kind === "signed_out") this.expire();
+        throw appError;
+      }
     }
+    throw new AppError("internal");
   }
 }
 

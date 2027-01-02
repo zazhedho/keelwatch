@@ -11,6 +11,7 @@ import { ServiceCards } from "../components/ServiceList";
 import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { useText } from "../lib/i18n";
 import { getAll, getData, SessionGate } from "../lib/queries";
+import { isCurrent } from "../lib/route";
 import type { Machine as MachineRecord, Monitor } from "../lib/types";
 import { serviceStatus, sortMonitors } from "../components/StatusMark";
 
@@ -36,7 +37,7 @@ export function Machine({
     queryClient.removeQueries({ queryKey: ["monitors", id] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-    onBack("serverGone");
+    if (isCurrent({ name: "machine", id })) onBack("serverGone");
   };
   useEffect(() => {
     if (isNotFound(machine.error)) handleMissing();
@@ -46,7 +47,7 @@ export function Machine({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["machines"] });
       void queryClient.invalidateQueries({ queryKey: ["monitors"] });
-      onBack();
+      if (isCurrent({ name: "machine", id })) onBack();
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
@@ -107,18 +108,19 @@ export function MachineFormDialog({
   gate: SessionGate;
   initial: MachineRecord | null;
   onClose: () => void;
-  onSaved: (machine: MachineRecord) => void;
+  onSaved: (machine: MachineRecord, shouldNavigate: boolean) => void;
 }) {
   const { t } = useText();
   const [name, setName] = useState(initial?.name ?? "");
   const [note, setNote] = useState(initial?.note ?? "");
+  const [actionPath] = useState(() => window.location.pathname);
   const mutation = useMutation({
     mutationFn: () => gate.run(async () => {
       const result = await api.request<MachineRecord>(initial ? "PUT" : "POST", initial ? `/api/machines/${initial.id}` : "/api/machines", { name, note });
       if (!result.data) throw new Error("missing machine data");
       return result.data;
     }),
-    onSuccess: onSaved,
+    onSuccess: (machine) => onSaved(machine, initial !== null || window.location.pathname === actionPath),
   });
   const submit = (event: FormEvent) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); };
   return (

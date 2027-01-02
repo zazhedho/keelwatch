@@ -7,6 +7,7 @@ import { App } from "./App";
 import { DataTimestamp } from "./components/DataTimestamp";
 import { AppError } from "./lib/api";
 import { LanguageProvider } from "./lib/i18n";
+import { navigate } from "./lib/route";
 import { apiError, clearFetch, envelope, installFetch, machine, machineId, monitor, monitorId, page, profile, serviceRows, signedIn, signedOut, type Monitor, type Payload } from "./testing";
 
 // These tests read the Indonesian texts; interface.test.tsx covers English and switching.
@@ -132,6 +133,18 @@ describe("desktop screens", () => {
     expect(screen.getByLabelText("Email")).toHaveProperty("value", "rani@example.test");
   });
 
+  it.each([500, 429])("keeps startup on the account error screen for /me %i", async (status) => {
+    installFetch((path) => {
+      if (path === "/api/auth/me") return apiError(status, status === 429 ? "too_many_requests" : "internal_error");
+      if (path === "/api/settings") return envelope({ language: "id" });
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    expect(await screen.findByText("Akun tidak dapat dimuat.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Coba lagi" })).toBeTruthy();
+    expect(screen.queryByLabelText("Email")).toBeNull();
+  });
+
   it("disables the login button while the command is pending", async () => {
     const user = userEvent.setup();
     let finishLogin: (() => void) | undefined;
@@ -229,15 +242,43 @@ describe("desktop screens", () => {
     });
     render(<App />);
     const card = await screen.findByRole("link", { name: "API" });
-    const preventModifiedNavigation = (event: MouseEvent) => { if (event.metaKey || event.ctrlKey || event.shiftKey) event.preventDefault(); };
-    document.addEventListener("click", preventModifiedNavigation, true);
+    const defaultPrevented: boolean[] = [];
+    const preventModifiedNavigation = (event: MouseEvent) => {
+      defaultPrevented.push(event.defaultPrevented);
+      event.preventDefault();
+    };
+    document.addEventListener("click", preventModifiedNavigation);
     fireEvent.click(card, { metaKey: true });
     fireEvent.click(card, { ctrlKey: true });
     fireEvent.click(card, { shiftKey: true });
-    document.removeEventListener("click", preventModifiedNavigation, true);
     expect(window.location.pathname).toBe("/");
     await userEvent.setup().click(card);
+    document.removeEventListener("click", preventModifiedNavigation);
+    expect(defaultPrevented).toEqual([false, false, false, true]);
     expect(window.location.pathname).toBe(`/services/${monitorId}`);
+  });
+
+  it("signs out after the visible profile poll gets 401 at 30 seconds", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
+    window.history.replaceState(null, "", "/settings");
+    let meCalls = 0;
+    installFetch((path) => {
+      if (path === "/api/auth/me") {
+        meCalls += 1;
+        return meCalls <= 2 ? envelope(profile()) : apiError(401, "unauthorized");
+      }
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      if (path.startsWith("/api/machines?") || path.startsWith("/api/monitors?")) return page([]);
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(screen.getByRole("heading", { name: "Pengaturan" })).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByLabelText("Email")).toBeTruthy();
+    expect(meCalls).toBeGreaterThanOrEqual(4);
   });
 
   it("returns to overview with its heading focused after browser Back", async () => {
@@ -859,6 +900,109 @@ describe("desktop screens", () => {
     finishCreate?.(envelope({ ...machine(), name: "VPS Baru" }, 201));
     await waitFor(() => expect(screen.getByRole("heading", { name: "VPS Baru" })).toBeTruthy());
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "VPS Baru" }));
+  });
+
+  it("does not navigate to a created server after leaving the add dialog", async () => {
+    const user = userEvent.setup();
+    let finishCreate: ((value: unknown) => void) | undefined;
+    signedIn((path, { method }) => {
+      if (String(path).startsWith("/api/machines?")) return page([]);
+      if (String(path).startsWith("/api/monitors?")) return page([]);
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (method === "POST" && path === "/api/machines") return new Promise((resolve) => { finishCreate = resolve; });
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Tambah server" }));
+    const dialog = await screen.findByRole("dialog", { name: "Tambah server" });
+    await user.type(within(dialog).getByLabelText("Nama server"), "Server lambat");
+    await user.click(within(dialog).getByRole("button", { name: "Simpan server" }));
+    navigate({ name: "settings", tab: "account" });
+    await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+    finishCreate?.(envelope(machine(), 201));
+    await act(async () => { await Promise.resolve(); });
+    expect(window.location.pathname).toBe("/settings");
+  });
+
+  it("does not navigate back after a server delete finishes off its page", async () => {
+    const user = userEvent.setup();
+    let finishDelete: (() => void) | undefined;
+    signedIn((path, { method }) => {
+      if (String(path).startsWith("/api/machines?")) return page([machine()]);
+      if (String(path).startsWith("/api/monitors?")) return page([]);
+      if (path === `/api/machines/${machineId}` && method === "GET") return envelope(machine());
+      if (path === `/api/machines/${machineId}` && method === "DELETE") return new Promise((resolve) => { finishDelete = () => resolve(envelope(undefined)); });
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("button", { name: "Hapus server" }));
+    await user.click(await screen.findByRole("dialog").then((dialog) => within(dialog).getByRole("button", { name: "Hapus server" })));
+    navigate({ name: "settings", tab: "account" });
+    await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+    finishDelete?.();
+    await act(async () => { await Promise.resolve(); });
+    expect(window.location.pathname).toBe("/settings");
+  });
+
+  it("does not navigate to a created service after leaving the add dialog", async () => {
+    const user = userEvent.setup();
+    let finishCreate: ((value: unknown) => void) | undefined;
+    signedIn((path, { method }) => {
+      if (String(path).startsWith("/api/machines?")) return page([machine()]);
+      if (String(path).startsWith("/api/monitors?")) return page([]);
+      if (path === `/api/machines/${machineId}`) return envelope(machine());
+      if (path === `/api/monitors/${monitorId}`) return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
+      if (path === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (path === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      if (method === "POST" && path === "/api/monitors") return new Promise((resolve) => { finishCreate = resolve; });
+      if (path === "/api/settings") return envelope({ language: "id" });
+      if (path === "/api/auth/sessions") return envelope([]);
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: "VPS Utama" }));
+    await user.click(await screen.findByRole("button", { name: "Tambah layanan" }));
+    const dialog = await screen.findByRole("dialog", { name: "Tambah layanan" });
+    await user.type(within(dialog).getByLabelText("Nama layanan"), "Layanan lambat");
+    await user.type(within(dialog).getByLabelText("Alamat layanan"), "https://example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Simpan layanan" }));
+    navigate({ name: "settings", tab: "account" });
+    await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+    finishCreate?.(envelope(monitor({ name: "Layanan lambat" }), 201));
+    await act(async () => { await Promise.resolve(); });
+    expect(window.location.pathname).toBe("/settings");
+  });
+
+  it("does not navigate back after a service delete finishes off its page", async () => {
+    const user = userEvent.setup();
+    let finishDelete: (() => void) | undefined;
+    signedIn((path, { method }) => {
+      const requestPath = String(path);
+      if (requestPath.startsWith("/api/machines?")) return page([machine()]);
+      if (requestPath.startsWith("/api/monitors?")) return page([monitor()]);
+      if (requestPath === `/api/machines/${machineId}`) return envelope(machine());
+      if (requestPath === `/api/monitors/${monitorId}` && method === "GET") return envelope({ ...monitor(), uptime: { day: 99, week: 99, month: 99 } });
+      if (requestPath === `/api/monitors/${monitorId}/latency`) throw apiError(404, "not_found");
+      if (requestPath === `/api/monitors/${monitorId}/incidents?page=1&limit=20`) return page([], 1, false, 20);
+      if (requestPath === `/api/monitors/${monitorId}` && method === "DELETE") return new Promise((resolve) => { finishDelete = () => resolve(envelope(undefined)); });
+      if (requestPath === "/api/settings") return envelope({ language: "id" });
+      if (requestPath === "/api/auth/sessions") return envelope([]);
+      throw new Error(`Unexpected path: ${String(path)}`);
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("link", { name: "API" }));
+    await user.click(await screen.findByRole("button", { name: "Hapus layanan" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Hapus layanan" }));
+    navigate({ name: "settings", tab: "account" });
+    await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+    finishDelete?.();
+    await act(async () => { await Promise.resolve(); });
+    expect(window.location.pathname).toBe("/settings");
   });
 
   it("validates expected status as an integer from 100 through 599", async () => {

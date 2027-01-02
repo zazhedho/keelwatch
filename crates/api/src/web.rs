@@ -42,9 +42,13 @@ impl WebFiles {
         let pages = Router::new()
             .route("/", get(page))
             .route("/servers/{id}", get(page))
+            .route("/servers/{id}/", get(page))
             .route("/services/{id}", get(page))
+            .route("/services/{id}/", get(page))
             .route("/settings", get(page))
+            .route("/settings/", get(page))
             .route("/settings/users", get(page))
+            .route("/settings/users/", get(page))
             .with_state(self.index);
         let files = ServeDir::new(&self.directory).append_index_html_on_directories(false);
         let files = Router::new()
@@ -131,12 +135,16 @@ mod tests {
     use crate::testing::{Ready, assert_error, get, options, request, router_as, send, services};
 
     const INDEX: &str = "<!doctype html><title>Keelwatch</title>";
-    const PAGES: [&str; 5] = [
+    const PAGES: [&str; 9] = [
         "/",
         "/servers/a",
+        "/servers/a/",
         "/services/a",
+        "/services/a/",
         "/settings",
+        "/settings/",
         "/settings/users",
+        "/settings/users/",
     ];
     const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     const IMMUTABLE: &str = "public, max-age=31536000, immutable";

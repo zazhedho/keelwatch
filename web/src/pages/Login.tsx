@@ -8,7 +8,7 @@ import { api, fieldError } from "../lib/api";
 import { useText, type Language } from "../lib/i18n";
 import { SessionGate } from "../lib/queries";
 
-export function Login({ gate, onAuthenticated, onLanguage, startupOffline = false }: { gate: SessionGate; onAuthenticated: () => void; onLanguage: (language: Language) => void; startupOffline?: boolean }) {
+export function Login({ gate, onAuthenticated, onLanguage }: { gate: SessionGate; onAuthenticated: () => void; onLanguage: (language: Language) => void }) {
   const { t } = useText();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,7 +37,6 @@ export function Login({ gate, onAuthenticated, onLanguage, startupOffline = fals
       <section className="login-panel" aria-labelledby="login-title">
         <p className="brand">Keelwatch</p>
         <h1 id="login-title">{forgot ? t.login.resetTitle : t.login.title}</h1>
-        {startupOffline && <Notice>{t.common.offline}</Notice>}
         <form onSubmit={submit} noValidate>
           <Field id="login-email" label={t.login.email} type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError(t, error, "email")} />
           {!forgot && <Field id="login-password" label={t.login.password} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError(t, login.error, "password")} />}

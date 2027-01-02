@@ -7,6 +7,26 @@ import { clearFetch, installFetch } from "../testing";
 afterEach(clearFetch);
 
 describe("SessionGate", () => {
+  it("repeats one signed-out operation and expires only after a second 401", async () => {
+    const gate = new SessionGate();
+    let expired = 0;
+    gate.setSignedOutHandler(() => { expired += 1; });
+    let calls = 0;
+    await expect(gate.run(async () => {
+      calls += 1;
+      if (calls === 1) throw new AppError("signed_out", 401);
+      return "completed";
+    })).resolves.toBe("completed");
+    expect(expired).toBe(0);
+    calls = 0;
+    await expect(gate.run(async () => {
+      calls += 1;
+      throw new AppError("signed_out", 401);
+    })).rejects.toMatchObject({ kind: "signed_out" });
+    expect(calls).toBe(2);
+    expect(expired).toBe(1);
+  });
+
   it("drops an earlier user's late reply without signing out the new session", async () => {
     const gate = new SessionGate();
     let signedOutCount = 0;

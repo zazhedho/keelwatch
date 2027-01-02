@@ -25,6 +25,10 @@ export function pathOf(page: Page): string {
   return "/";
 }
 
+export function isCurrent(page: Page): boolean {
+  return pathOf(parsePath(window.location.pathname) ?? { name: "overview" }) === pathOf(page);
+}
+
 const listeners = new Set<() => void>();
 let currentPage: Page | undefined;
 let listening = false;
@@ -73,7 +77,7 @@ export function navigate(next: Page, options?: { replace?: boolean }) {
   currentPage = next;
   listeners.forEach((listener) => listener());
   window.dispatchEvent(new Event("keelwatch:navigate"));
-  if (!options?.replace) window.scrollTo(0, 0);
+  window.scrollTo(0, 0);
 }
 
 export function usePage(): Page {

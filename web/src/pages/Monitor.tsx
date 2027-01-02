@@ -13,6 +13,7 @@ import { api, fieldError, formError, isNotFound } from "../lib/api";
 import { secondsSince } from "../lib/format";
 import { useText, type Text } from "../lib/i18n";
 import { getData, getPage, SessionGate } from "../lib/queries";
+import { isCurrent } from "../lib/route";
 import type { Check, Incident, Latency, Machine, Monitor as MonitorRecord, MonitorDetail } from "../lib/types";
 
 const recorded = (t: Text, kind: string | null, code: number | null) =>
@@ -58,7 +59,7 @@ export function Monitor({
     queryClient.removeQueries({ queryKey: ["incidents", id] });
     void queryClient.invalidateQueries({ queryKey: ["monitors"] });
     void queryClient.invalidateQueries({ queryKey: ["machines"] });
-    onBack(monitor.data?.machine_id, "serviceGone");
+    if (isCurrent({ name: "monitor", id })) onBack(monitor.data?.machine_id, "serviceGone");
   };
   useEffect(() => {
     if ([monitor.error, machine.error, checks.error, incidents.error].some(isNotFound)) handleMissing();
@@ -90,7 +91,7 @@ export function Monitor({
       queryClient.removeQueries({ queryKey: ["monitor", id] });
       queryClient.removeQueries({ queryKey: ["checks", id] });
       queryClient.removeQueries({ queryKey: ["incidents", id] });
-      onBack(monitor.data?.machine_id);
+      if (isCurrent({ name: "monitor", id })) onBack(monitor.data?.machine_id);
     },
     onError: (error) => { if (isNotFound(error)) handleMissing(); },
   });
@@ -196,12 +197,13 @@ export function MonitorFormDialog({
   machineId: string;
   initial: MonitorRecord | null;
   onClose: () => void;
-  onSaved: (monitor: MonitorRecord) => void;
+  onSaved: (monitor: MonitorRecord, shouldNavigate: boolean) => void;
 }) {
   const { t } = useText();
   const [name, setName] = useState(initial?.name ?? "");
   const [url, setUrl] = useState(initial?.url ?? "");
   const [expectedStatus, setExpectedStatus] = useState(initial?.expected_status?.toString() ?? "");
+  const [actionPath] = useState(() => window.location.pathname);
   const statusInput = useRef<HTMLInputElement>(null);
   const [statusError, setStatusError] = useState(false);
   const mutation = useMutation({
@@ -214,7 +216,7 @@ export function MonitorFormDialog({
       if (!result.data) throw new Error("missing monitor data");
       return result.data;
     }),
-    onSuccess: onSaved,
+    onSuccess: (monitor) => onSaved(monitor, initial !== null || window.location.pathname === actionPath),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();

@@ -19,7 +19,6 @@ export const id: Text = {
     session: "Memuat sesi…",
     account: "Memuat akun…",
     accountFailed: "Akun tidak dapat dimuat.",
-    unreadable: "Sesi tersimpan tidak bisa dibaca.",
   },
   login: {
     title: "Masuk",
