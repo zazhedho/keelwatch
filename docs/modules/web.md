@@ -13,15 +13,16 @@ The public app starts at `/`. The interface also supports `/servers/{id}`, `/ser
 Start Keelwatch at `http://localhost:8090`, then run the Vite server from `web/`:
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm run dev
 ```
 
 Vite serves the app at `http://localhost:1420` and proxies `/api` and `/reset-password` to the server without changing
-the browser `Origin`. Set `WEB_ORIGIN=http://localhost:1420` for this mode.
+the browser `Origin`. Set `WEB_ORIGIN=http://localhost:1420` in `.env` and restart Keelwatch before signing in.
 
 To serve the built app directly from Keelwatch, run `npm run build` in `web/`, then set `WEB_DIR=web/dist` and
-`WEB_ORIGIN=http://localhost:8090`. The server serves the app and its files from the same origin.
+`WEB_ORIGIN=http://localhost:8090`. Restart Keelwatch after each build because it reads `index.html` at startup. The
+server serves the app and its files from the same origin.
 
 ## Deployment
 

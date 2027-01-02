@@ -42,11 +42,11 @@ npm run tauri dev
 ```
 
 For the browser interface, start the web development server in another terminal. It proxies API and password-reset
-requests to the local server while keeping the browser origin at `http://localhost:1420`:
+requests to the local server. Set `WEB_ORIGIN=http://localhost:1420` in `.env` and restart the server, then start Vite:
 
 ```bash
 cd web
-npm ci
+npm ci --ignore-scripts
 npm run dev
 ```
 
@@ -75,7 +75,8 @@ individual fields. Redis must be version 6.2 or newer. The server requires Postg
 becomes unavailable, `/readyz` and signed-in routes return 503.
 
 `JWT_SECRET` must have at least 32 characters. `SMTP_HOST`, `SMTP_FROM`, and `PASSWORD_RESET_URL` are required even when
-registration is closed. Browser sign-in also requires `WEB_DIR` and `WEB_ORIGIN`; see the [web guide](docs/modules/web.md).
+registration is closed. Browser sign-in requires `WEB_ORIGIN`; `WEB_DIR` is required only when Keelwatch serves the web
+page itself. See the [web guide](docs/modules/web.md).
 Registration defaults to closed. To open it, set `REGISTRATION_ENABLED=true` and
 `REGISTER_OTP_ENABLED=false`. SMTP credentials are optional and must be set as a pair. The SMTP port defaults to 587 and
 TLS defaults to `starttls`; local `.env.example` selects Mailpit and `none` for development.
