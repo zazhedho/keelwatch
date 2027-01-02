@@ -1,7 +1,6 @@
 # Browser app
 
-The browser interface is served by the Rust server from `WEB_DIR`. It uses the same routes as the Tauri interface and
-sends same-origin requests with `fetch`. Browser sign-in uses `POST /api/auth/web/login`; the server stores the session
+The browser interface is served by the Rust server from `WEB_DIR`. It sends same-origin requests with `fetch`. Browser sign-in uses `POST /api/auth/web/login`; the server stores the session
 in an `HttpOnly` cookie. Page code never receives or stores an access token. Sign out asks the server to expire the
 cookie.
 

@@ -23,7 +23,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("desktop screens", () => {
+describe("screens", () => {
   it("ticks the visible overview update age", () => {
     const updatedAt = Date.UTC(2027, 0, 1, 0, 0, 0);
     vi.useFakeTimers();

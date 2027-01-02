@@ -180,9 +180,9 @@ example; update all `set_real_ip_from` lines, run `sudo nginx -t`, and reload ng
 
 The `/api/` limit is 20 requests per second per restored client IP, with a burst of 60. Set `WEB_ORIGIN` to the exact
 public HTTPS origin with no path. Do not cache `/api/` responses in a proxy: they include private account data and
-browser sign-in sets a session cookie. The desktop app loads several
+browser sign-in sets a session cookie. The web app loads several
 lists every 30 seconds, so this leaves room for a normal refresh. Excess requests get JSON in the API error shape with
-code `too_many_requests`; the desktop displays “Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.” An HTML
+code `too_many_requests`; the web app displays “Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.” An HTML
 429 page would be treated as an unreachable server.
 
 The access log records `$uri`, not `$request` or `$request_uri`, and does not include `$args`, `$query_string`, or
@@ -211,12 +211,12 @@ Create the first superadmin inside the running container. The command has no pas
 sudo docker compose --project-directory /opt/apps/keelwatch -f /opt/apps/keelwatch/compose.yaml exec app /app/server create-superadmin admin@example.com 'Keelwatch Admin'
 ```
 
-Sign in with the desktop app built for `https://keelwatch.imyourz.com`. Registration stays closed; invite other users
-from **Pengguna**. Configure the desktop API origin as described in the [desktop guide](modules/desktop.md).
+Open `https://keelwatch.imyourz.com` in a browser and sign in. Registration stays closed; invite other users from
+**Settings → Users**.
 
 ## 7. Check client IPs, internal listeners, and external health
 
-Sign in through the public address and open **Akun → Sesi masuk**. The current session must show your own public IP.
+Sign in through the public address and open **Settings → My account**. The current session must show your own public IP.
 This confirms Cloudflare's real-IP handling, nginx's forwarded header, and the bridge-gateway value in
 `TRUSTED_PROXIES`.
 
@@ -246,7 +246,7 @@ while alerts are waiting. After you repair SMTP it can take up to an hour, until
 
 ## 8. Send a real test alert
 
-From the desktop app, create a temporary machine and a monitor for
+In the web app, create a temporary machine and a monitor for
 `https://keelwatch.imyourz.com/api/auth/me`. That endpoint returns 401 without a bearer token, which Keelwatch counts as
 a failed check. After two failures and the alert batching delay, confirm the down email arrives from the configured SMTP
 account. Delete the test monitor and temporary machine after checking the email.
