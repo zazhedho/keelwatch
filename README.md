@@ -1,15 +1,15 @@
 # Keelwatch
 
 Keelwatch checks public HTTP and HTTPS services once a minute. It keeps check and incident history and emails the
-service owner when a monitor goes down or recovers. Accounts are invite-only. The server is Rust; the desktop app is
-React inside Tauri.
+service owner when a monitor goes down or recovers. Accounts are invite-only. The server is Rust, and
+the React interface in `web/` runs in the browser, including on phones.
 
 Stage 1 monitors endpoints only. It does not connect to customer servers or change their configuration.
 
 ## Run locally
 
 Install stable Rust from [`rust-toolchain.toml`](rust-toolchain.toml), Docker, `jq`, and Node `26.15.1` from
-[`desktop/.nvmrc`](desktop/.nvmrc).
+[`web/.nvmrc`](web/.nvmrc).
 
 Copy the example configuration, generate a JWT secret, and paste it into `JWT_SECRET` in `.env`:
 
@@ -33,12 +33,13 @@ make run
 curl -fsS http://localhost:8090/healthcheck
 ```
 
-The desktop app uses that local API by default. In another terminal:
+For the browser interface, start the web development server in another terminal. It proxies API and password-reset
+requests to the local server. Set `WEB_ORIGIN=http://localhost:1420` in `.env` and restart the server, then start Vite:
 
 ```bash
-cd desktop
-npm ci
-npm run tauri dev
+cd web
+npm ci --ignore-scripts
+npm run dev
 ```
 
 ## Invite people and manage your account
@@ -66,7 +67,9 @@ individual fields. Redis must be version 6.2 or newer. The server requires Postg
 becomes unavailable, `/readyz` and signed-in routes return 503.
 
 `JWT_SECRET` must have at least 32 characters. `SMTP_HOST`, `SMTP_FROM`, and `PASSWORD_RESET_URL` are required even when
-registration is closed. Registration defaults to closed. To open it, set `REGISTRATION_ENABLED=true` and
+registration is closed. Browser sign-in requires `WEB_ORIGIN`; `WEB_DIR` is required only when Keelwatch serves the web
+page itself. See the [web guide](docs/modules/web.md).
+Registration defaults to closed. To open it, set `REGISTRATION_ENABLED=true` and
 `REGISTER_OTP_ENABLED=false`. SMTP credentials are optional and must be set as a pair. The SMTP port defaults to 587 and
 TLS defaults to `starttls`; local `.env.example` selects Mailpit and `none` for development.
 
@@ -89,10 +92,6 @@ and `limit`.
 
 - One VPS is one point of failure. If it is down, Keelwatch and its email alerts are down too.
 - Stage 1 cannot watch a service reachable only from inside the VPS. Private and loopback targets are blocked.
-- PAC proxies and the system proxy bypass list are unsupported by the desktop app.
-- If a token-refresh reply is lost after the server rotates the token, sign in again.
-- The desktop app is supported on macOS Apple Silicon and uses an ad-hoc signature. macOS may ask for approval on first
-  launch or Keychain access after an update.
 
 ## Repository and checks
 
@@ -101,9 +100,8 @@ crates/domain/       rules and service interfaces
 crates/infra/        PostgreSQL, Redis, SMTP, and HTTP implementations
 crates/api/          routes and response shapes
 crates/server/       configuration, startup, and worker
-desktop/src/         React interface
-desktop/src-tauri/   Tauri commands and API client; separate Cargo workspace
-docs/modules/        module and desktop guides
+web/                 browser React interface
+docs/modules/        module and web guides
 docs/postman/        Postman collection
 deploy/              VPS Compose and nginx examples
 ```
@@ -115,8 +113,8 @@ do not depend on each other. Modules do not import each other; `server` wires th
 - `make test` starts PostgreSQL, Redis, and Mailpit, then runs server tests.
 - `make test-unit` runs tests that need neither PostgreSQL nor Redis.
 - `make sqlx-check` checks SQLx metadata.
-- `make desktop-check` checks desktop Rust, dependency policy, TypeScript, and React tests. Run `npm ci` in `desktop`
-  first.
+- `make web-check` checks TypeScript, runs the React tests, and builds the web app. Run `npm ci --ignore-scripts` in
+  `web` first.
 
-See the [desktop guide](docs/modules/desktop.md), [machine module](docs/modules/machine.md), [monitor module](docs/modules/monitor.md),
-and [Postman collection](docs/postman/keelwatch.postman_collection.json).
+See the [machine module](docs/modules/machine.md), [monitor module](docs/modules/monitor.md),
+the [web guide](docs/modules/web.md), and [Postman collection](docs/postman/keelwatch.postman_collection.json).

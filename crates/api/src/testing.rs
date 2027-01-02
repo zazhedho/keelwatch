@@ -32,7 +32,7 @@ pub(crate) fn options() -> HttpOptions {
     }
 }
 
-struct Ready;
+pub(crate) struct Ready;
 
 #[async_trait]
 impl Readiness for Ready {
@@ -65,7 +65,7 @@ pub(crate) fn router(services: Services) -> Router {
 
 pub(crate) fn router_as(services: Services, scope: Option<Scope>) -> Router {
     let kit = Kit::for_test(scope);
-    crate::router(services, &kit, &options(), Arc::new(Ready))
+    crate::router(services, &kit, &options(), Arc::new(Ready), None)
 }
 
 pub(crate) async fn send(router: &Router, request: Request<Body>) -> Reply {
@@ -199,6 +199,20 @@ mod tests {
         assert!(reply.raw_body.contains("id=\"state-message\" class=\"notice\" role=\"status\" aria-live=\"polite\" tabindex=\"-1\""));
 
         let script = send(&app, get("/reset-password/page.js")).await;
+        assert!(
+            script
+                .raw_body
+                .contains("Password saved. You can sign in now.")
+        );
+        assert!(
+            script
+                .raw_body
+                .contains("Password berhasil disimpan. Silakan masuk.")
+        );
+        assert!(script.raw_body.contains("href = \"/\""));
+        assert!(script.raw_body.contains("textContent = text.signIn"));
+        assert!(!script.raw_body.contains("Open the Keelwatch app"));
+        assert!(!script.raw_body.contains("Buka aplikasi Keelwatch"));
         let scrub = script.raw_body.find("window.history.replaceState").unwrap();
         let stylesheet = script
             .raw_body

@@ -29,7 +29,8 @@ const translations = {
     retry: "Could not save your password. Try again.",
     mismatch: "The passwords do not match.",
     invalid: "Your new password does not meet the requirements.",
-    success: "Password saved. Open the Keelwatch app and sign in.",
+    success: "Password saved. You can sign in now.",
+    signIn: "Sign in",
     resultLabel: "Password reset status",
     reasons: {
       required: "Enter a new password.",
@@ -68,7 +69,8 @@ const translations = {
     retry: "Tidak dapat menyimpan password saat ini. Coba lagi.",
     mismatch: "Password yang kamu masukkan belum sama.",
     invalid: "Password baru belum memenuhi ketentuan.",
-    success: "Password berhasil disimpan. Buka aplikasi Keelwatch dan masuk.",
+    success: "Password berhasil disimpan. Silakan masuk.",
+    signIn: "Masuk",
     resultLabel: "Status atur ulang password",
     reasons: {
       required: "Password baru wajib diisi.",
@@ -138,6 +140,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function renderStatus() {
     state.textContent = stateMessage ? text[stateMessage] : "";
+    if (stateMessage === "success") {
+      const signIn = document.createElement("a");
+      signIn.href = "/";
+      signIn.textContent = text.signIn;
+      state.append(" ", signIn);
+    }
     submit.textContent = sending ? text.saving : text.save;
     passwordError.textContent = passwordReasons.map((reason) => text.reasons[reason]).join("\n");
     confirmationError.textContent = confirmation.getAttribute("aria-invalid") === "true"

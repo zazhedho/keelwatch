@@ -6,12 +6,15 @@
 .superpowers
 .env
 .env.*
+**/.env
+**/.env.*
 **/*.pem
 **/*.key
 docs
 *.md
 target
-desktop
+web/node_modules
+web/dist
 Dockerfile
 .dockerignore
 compose.yaml

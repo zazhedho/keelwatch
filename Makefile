@@ -8,7 +8,7 @@ AUTHKIT_DIR = $(shell cargo metadata --format-version 1 | jq -r '.packages[] | s
 HIDE_INPUT := if [ -t 0 ]; then echo 'Type the password and press Enter; it stays hidden.'; stty -echo; trap 'stty echo' EXIT; trap 'exit 130' INT TERM; fi
 
 .PHONY: run migrate create-superadmin set-password fmt lint test test-unit services-up services-down ensure-database sqlx-prepare sqlx-check hook-install
-.PHONY: desktop-check desktop-fmt-check desktop-clippy desktop-rust-test desktop-deny desktop-types desktop-vitest
+.PHONY: web-check web-types web-vitest web-build
 
 run:
 	cargo run -p server
@@ -29,26 +29,17 @@ lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-desktop-check:
-	$(MAKE) -j6 desktop-fmt-check desktop-clippy desktop-rust-test desktop-deny desktop-types desktop-vitest
+web-check:
+	$(MAKE) -j3 web-types web-vitest web-build
 
-desktop-fmt-check:
-	cd desktop/src-tauri && cargo fmt --check
+web-types:
+	cd web && npm exec --no -- tsc --noEmit
 
-desktop-clippy:
-	cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings
+web-vitest:
+	cd web && npm test
 
-desktop-rust-test:
-	cd desktop/src-tauri && cargo test --locked
-
-desktop-deny:
-	cd desktop/src-tauri && cargo deny --locked check
-
-desktop-types:
-	cd desktop && npm exec --no -- tsc --noEmit
-
-desktop-vitest:
-	cd desktop && npm test
+web-build:
+	cd web && npm run build
 
 test: services-up
 	DATABASE_URL=$(DEV_DATABASE_URL) TEST_REDIS_URL=$(DEV_REDIS_URL) TEST_MAILPIT_URL=$(DEV_MAILPIT_URL) cargo test --workspace --all-features

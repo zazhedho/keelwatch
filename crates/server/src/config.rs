@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use infra::mail::{SmtpSettings, SmtpTls};
 use infra::redis::RedisConnection;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
+
+pub(crate) const WEB_ORIGIN_RULE: &str = "must be https://host or http://localhost, without a path";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -37,6 +40,7 @@ pub struct Config {
     pub database: DatabaseOptions,
     pub redis: RedisConnection,
     pub auth: AuthConfig,
+    pub web_dir: Option<PathBuf>,
     pub smtp: SmtpSettings,
     pub run_migration: bool,
     pub http: HttpOptions,
@@ -102,6 +106,7 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
             },
             redis,
             auth,
+            web_dir: self.get("WEB_DIR").map(PathBuf::from),
             smtp,
             run_migration: self.parse("RUN_MIGRATION", true, "must be true or false"),
             http: HttpOptions {
@@ -215,6 +220,18 @@ impl<F: Fn(&str) -> Option<String>> Reader<F> {
         };
         auth.password_reset_url = Some(reset_url);
         auth.trusted_proxies = self.trusted_proxies();
+        auth.web_origin = (self.lookup)("WEB_ORIGIN").filter(|value| !value.is_empty());
+        if let Some(origin) = auth.web_origin.as_deref() {
+            let non_local_http = origin.strip_prefix("http://").is_some_and(|authority| {
+                let host = authority
+                    .split_once(':')
+                    .map_or(authority, |(host, _)| host);
+                !host.eq_ignore_ascii_case("localhost")
+            });
+            if parse_origin(origin).is_none() || non_local_http {
+                self.problem("WEB_ORIGIN", WEB_ORIGIN_RULE);
+            }
+        }
         (auth, smtp)
     }
 
@@ -458,6 +475,41 @@ mod tests {
             with_url(&[]).unwrap().auth.registration,
             Registration::Closed
         ));
+    }
+
+    #[test]
+    fn web_origin_is_optional_and_passed_to_authkit() {
+        for (value, expected) in [
+            ("", None),
+            ("https://a.test", Some("https://a.test")),
+            ("http://localhost:8090", Some("http://localhost:8090")),
+            ("https://A.test", Some("https://A.test")),
+            ("https://a.test:443", Some("https://a.test:443")),
+        ] {
+            let config = with_url(&[("WEB_ORIGIN", value)]).unwrap();
+            assert_eq!(config.auth.web_origin.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn web_dir_is_an_optional_path() {
+        assert!(with_url(&[("WEB_DIR", "")]).unwrap().web_dir.is_none());
+        let config = with_url(&[("WEB_DIR", "./web/dist")]).unwrap();
+        assert_eq!(config.web_dir, Some(PathBuf::from("./web/dist")));
+    }
+
+    #[test]
+    fn invalid_web_origin_is_reported_with_other_problems_without_values() {
+        for value in ["http://a.test", "https://a.test/x", "a.test"] {
+            let problems = problem(with_url(&[("WEB_ORIGIN", value), ("PORT", "invalid")]));
+            assert!(
+                problems.lines().any(|line| line
+                    == "WEB_ORIGIN must be https://host or http://localhost, without a path"),
+                "{problems}"
+            );
+            assert!(problems.contains("PORT"));
+            assert!(!problems.contains(value));
+        }
     }
 
     #[test]

@@ -2,6 +2,4 @@
 set -e
 make lint
 make test
-if [ "$(uname -s)" = Darwin ]; then
-  make desktop-check
-fi
+make web-check

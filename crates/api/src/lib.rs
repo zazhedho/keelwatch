@@ -15,6 +15,7 @@ mod monitor;
 mod reset_page;
 mod response;
 mod settings;
+mod web;
 
 #[cfg(test)]
 mod testing;
@@ -22,6 +23,7 @@ mod testing;
 pub use axum::http::HeaderValue;
 pub use health::Readiness;
 pub use middleware::HttpOptions;
+pub use web::WebFiles;
 
 /// One field per module.
 pub struct Services {
@@ -35,15 +37,22 @@ pub fn router(
     kit: &Kit,
     options: &HttpOptions,
     readiness: Arc<dyn Readiness>,
+    web: Option<WebFiles>,
 ) -> Router {
     let project_routes = Router::new()
         .nest("/machines", machine::routes(services.machine))
         .nest("/monitors", monitor::routes(services.monitor))
         .nest("/settings", settings::routes(services.settings))
         .route_layer(signed_in());
-    let routes = Router::new()
-        .nest("/api", kit.routes().merge(project_routes))
+    let mut routes = Router::new()
+        .nest(
+            "/api",
+            kit.routes().merge(project_routes).layer(kit.layer()),
+        )
         .merge(health::routes(readiness))
         .merge(reset_page::routes());
-    middleware::with_middleware(routes, kit.layer(), options)
+    if let Some(web) = web {
+        routes = routes.merge(web.routes());
+    }
+    middleware::with_middleware(routes, options)
 }

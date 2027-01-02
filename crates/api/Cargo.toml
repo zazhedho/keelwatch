@@ -13,7 +13,7 @@ domain.workspace = true
 serde = { workspace = true, features = ["derive"] }
 time = { workspace = true, features = ["formatting", "serde"] }
 tokio = { workspace = true, features = ["rt", "time"] }
-tower-http = { workspace = true, features = ["catch-panic", "cors"] }
+tower-http = { workspace = true, features = ["catch-panic", "cors", "fs"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 
